@@ -10,8 +10,10 @@ use ratatui::{
 
 use crate::{
     app::{
-        App, DeleteTarget, FormFocus, Modal, NavKey, NavRow, PaneFocus, SearchState, SessionRow,
+        App, DeleteTarget, FormFocus, Modal, NavKey, NavRow, PaneFocus, RunState, SearchState,
+        SessionRow,
     },
+    anim::glyph,
     events::{EntryKind, TranscriptEntry},
 };
 
@@ -34,12 +36,16 @@ pub fn draw(frame: &mut Frame, app: &App) {
         .split(frame.area());
 
     draw_header(frame, outer[0], app);
-    let body = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
-        .split(outer[1]);
-    draw_sessions(frame, body[0], app);
-    draw_conversation(frame, body[1], app);
+    if app.nav_hidden {
+        draw_conversation(frame, outer[1], app);
+    } else {
+        let body = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(32), Constraint::Percentage(68)])
+            .split(outer[1]);
+        draw_sessions(frame, body[0], app);
+        draw_conversation(frame, body[1], app);
+    }
     draw_footer(frame, outer[2], app);
     if let Some(modal) = &app.modal {
         draw_modal(frame, modal);
@@ -105,24 +111,38 @@ fn draw_queue_pane(frame: &mut Frame, app: &App, selected: usize) {
 }
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
-    let app_name = if app.health.app_name.is_empty() {
-        "MyHarness"
-    } else {
-        app.health.app_name.as_str()
+    let app_name = match app.health.app_name.trim() {
+        "" => "MyHarness",
+        name => name,
     };
-    let line = Line::from(vec![
+    let tick = app.anim.frame;
+    let busy = app.run_state != RunState::Idle;
+    let mut spans = vec![
+        Span::styled(
+            if busy { format!(" {} ", crate::anim::spinner(tick)) } else { format!(" {} ", glyph::DIAMOND) },
+            Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(
             app_name.to_owned(),
-            Style::default().add_modifier(Modifier::BOLD),
+            Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(" · {}  ", app.backend_url)),
-        Span::raw(format!(
-            "approval: {}",
-            value_or(&app.health.approval_mode, "unknown")
-        )),
-    ]);
+        Span::styled(format!(" · {}  ", app.backend_url), Style::default().fg(Color::DarkGray)),
+    ];
+    spans.push(Span::styled("approval: ", Style::default().fg(Color::DarkGray)));
+    spans.push(Span::styled(
+        value_or(&app.health.approval_mode, "unknown").to_owned(),
+        Style::default().fg(match app.health.approval_mode.as_str() {
+            "auto_approve" => Color::Yellow,
+            "always_ask" => Color::Green,
+            _ => Color::Cyan,
+        }),
+    ));
     frame.render_widget(
-        Paragraph::new(line).block(Block::default().borders(Borders::ALL)),
+        Paragraph::new(Line::from(spans)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        ),
         area,
     );
 }
@@ -172,9 +192,9 @@ fn draw_conversation(frame: &mut Frame, area: Rect, app: &App) {
     // whatever is left, up to COMPOSER_MAX_ROWS, and scrolls beyond that.
     let room = area.height.saturating_sub(8).clamp(1, COMPOSER_MAX_ROWS);
     let draft_rows = (rows.len().min(u16::MAX as usize) as u16).clamp(1, room);
-    let show_plan = app.has_active_plan();
+    let show_plan = app.show_plan();
     let plan_height = if show_plan {
-        (app.plan_items.len() as u16).saturating_add(2).min(8)
+        (app.plan_items.len() as u16).saturating_add(3).min(10)
     } else {
         0
     };
@@ -212,49 +232,120 @@ fn draw_conversation(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_plan(frame: &mut Frame, area: Rect, app: &App) {
+    let tick = app.anim.frame;
+    let total = app.plan_items.len();
+    let done = app
+        .plan_items
+        .iter()
+        .filter(|item| item.status == "completed")
+        .count();
+    let finished = !app.has_active_plan();
+    let accent = if finished { Color::Green } else { Color::Cyan };
+
+    let mut title = vec![Span::styled(
+        " Plan ",
+        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+    )];
+    if finished {
+        title.push(Span::styled(
+            "✓ complete ",
+            Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let block = Block::default()
+        .title(Line::from(title))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(inner);
+
+    // Progress row: an eased bar with a done/total readout.
+    let percent = (app.anim.plan_progress * 100.0).round() as u32;
+    let readout = format!(" {done}/{total} · {percent:>3}% ");
+    let bar_width = (inner.width as usize)
+        .saturating_sub(readout.chars().count() + 1)
+        .max(1);
+    let mut bar = vec![Span::raw(" ")];
+    bar.extend(crate::anim::progress_bar(
+        app.anim.plan_progress,
+        bar_width,
+        Style::default().fg(accent),
+        Style::default().fg(Color::DarkGray),
+    ));
+    bar.push(Span::styled(
+        readout,
+        Style::default().fg(accent).add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(Paragraph::new(Line::from(bar)), rows[0]);
+
     let lines: Vec<Line> = app
         .plan_items
         .iter()
-        .map(|item| {
-            let (marker, color) = match item.status.as_str() {
-                "completed" => ("✓", Color::Green),
-                "in_progress" => ("●", Color::Cyan),
-                _ => ("○", Color::DarkGray),
-            };
-            Line::from(vec![
-                Span::styled(format!(" {marker} "), Style::default().fg(color)),
-                Span::styled(
-                    item.content.as_str(),
-                    if item.status == "in_progress" {
-                        Style::default().add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default()
-                    },
-                ),
-            ])
-        })
+        .enumerate()
+        .map(|(index, item)| plan_line(index, item, tick))
         .collect();
-    let viewport = area.height.saturating_sub(2) as usize;
+    let viewport = rows[1].height as usize;
     let active = app
         .plan_items
         .iter()
         .position(|item| item.status == "in_progress")
-        .unwrap_or_else(|| app.plan_items.len().saturating_sub(1));
+        .unwrap_or_else(|| total.saturating_sub(1));
     let scroll = active
         .saturating_sub(viewport.saturating_sub(1))
         .min(u16::MAX as usize) as u16;
     frame.render_widget(
         Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .title(" Plan ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan)),
-            )
             .scroll((scroll, 0))
             .wrap(Wrap { trim: false }),
-        area,
+        rows[1],
     );
+}
+
+fn plan_line(index: usize, item: &crate::app::PlanItem, tick: u64) -> Line<'static> {
+    let number = Span::styled(
+        format!(" {:>2}. ", index + 1),
+        Style::default().fg(Color::DarkGray),
+    );
+    match item.status.as_str() {
+        "completed" => Line::from(vec![
+            number,
+            Span::styled("✓ ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                item.content.clone(),
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::CROSSED_OUT),
+            ),
+        ]),
+        "in_progress" => {
+            let mut spans = vec![
+                number,
+                Span::styled(
+                    format!("{} ", crate::anim::spinner(tick)),
+                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+            ];
+            spans.extend(crate::anim::shimmer(
+                &item.content,
+                tick,
+                Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                Color::White,
+            ));
+            Line::from(spans)
+        }
+        _ => Line::from(vec![
+            number,
+            Span::styled("○ ", Style::default().fg(Color::DarkGray)),
+            Span::raw(item.content.clone()),
+        ]),
+    }
 }
 
 /// Columns available to draft text inside the composer block.
@@ -393,6 +484,12 @@ pub(crate) fn composer_scroll(cursor_row: usize, total_rows: usize, viewport: u1
 }
 
 fn draw_composer_status(frame: &mut Frame, area: Rect, app: &App) {
+    if !app.composer.state.submitting && app.composer.state.error.is_none() {
+        if let Some(line) = run_status_line(app) {
+            frame.render_widget(Paragraph::new(line), area);
+            return;
+        }
+    }
     let focused = app.pane_focus == PaneFocus::Conversation;
     let status = if app.composer.state.submitting {
         "Sending…"
@@ -403,18 +500,83 @@ fn draw_composer_status(frame: &mut Frame, area: Rect, app: &App) {
     } else {
         "Tab or i focuses the conversation"
     };
+    let mut spans = Vec::new();
+    if app.composer.state.submitting {
+        spans.push(Span::styled(
+            format!(" {}", crate::anim::spinner(app.anim.frame)),
+            Style::default().fg(Color::Cyan),
+        ));
+    }
     let status_color = if app.composer.state.error.is_some() {
         Color::Red
     } else {
         Color::DarkGray
     };
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            format!(" {status}"),
-            Style::default().fg(status_color),
-        )),
-        area,
-    );
+    spans.push(Span::styled(
+        format!(" {status}"),
+        Style::default().fg(status_color),
+    ));
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The live "working" line under the composer while a session run is busy:
+/// spinner, a shimmering state label, elapsed time and what keys do now.
+fn run_status_line(app: &App) -> Option<Line<'static>> {
+    if app.run_state == RunState::Idle {
+        return None;
+    }
+    let tick = app.anim.frame;
+    let (marker, label, color, hint) = match app.run_state {
+        RunState::Idle => return None,
+        RunState::Running => (
+            crate::anim::spinner(tick),
+            "Working…",
+            Color::Cyan,
+            "Enter queues a message · Ctrl+C cancels",
+        ),
+        RunState::WaitingApproval => (
+            if crate::anim::blink(tick) { glyph::DIAMOND } else { glyph::DIAMOND_OPEN },
+            "Waiting for your approval",
+            Color::Yellow,
+            "y approve · n deny",
+        ),
+        RunState::WaitingInput => (
+            if crate::anim::blink(tick) { "?" } else { " " },
+            "Waiting for your answer",
+            Color::Magenta,
+            "Enter answers · Ctrl+C cancels",
+        ),
+        RunState::Cancelling => (
+            crate::anim::spinner(tick),
+            "Cancelling…",
+            Color::Red,
+            "stopping the run",
+        ),
+    };
+    let base = Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let mut spans = vec![Span::styled(format!(" {marker} "), base)];
+    if app.run_state == RunState::Running || app.run_state == RunState::Cancelling {
+        spans.extend(crate::anim::shimmer(label, tick, base, Color::White));
+    } else {
+        spans.push(Span::styled(label, base));
+    }
+    if let Some(started) = app.anim.run_started {
+        spans.push(Span::styled(
+            format!("  {}", crate::anim::elapsed(started.elapsed())),
+            Style::default().fg(color),
+        ));
+    }
+    if !app.queue_items.is_empty() {
+        spans.push(Span::styled(
+            format!(" · {} queued", app.queue_items.len()),
+            Style::default().fg(Color::Magenta),
+        ));
+    }
+    spans.push(Span::styled(
+        format!("  ·  {hint}"),
+        Style::default().fg(Color::DarkGray),
+    ));
+    Some(Line::from(spans))
 }
 
 fn nav_line<'a>(
@@ -489,11 +651,20 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
             .search
             .as_ref()
             .and_then(|search| search.matches.get(search.current).copied());
+        // The newest tool call spins while the run is still on it.
+        let running_tool = (app.run_state == RunState::Running)
+            .then(|| app.transcript.len() - 1)
+            .filter(|last| app.transcript[*last].kind == EntryKind::Tool);
         app.transcript
             .iter()
             .enumerate()
             .flat_map(|(index, entry)| {
-                let mut lines = entry_lines(entry);
+                let live = Live {
+                    tick: app.anim.frame,
+                    streaming: app.streaming_index() == Some(index),
+                    working_tool: running_tool == Some(index),
+                };
+                let mut lines = entry_lines(entry, live);
                 let modifier = if current_match == Some(index) {
                     Some(Modifier::REVERSED)
                 } else if app
@@ -522,19 +693,7 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
     let visual_line_count = paragraph.line_count(inner_width).min(u16::MAX as usize) as u16;
     let bottom = visual_line_count.saturating_sub(viewport);
     let scroll = bottom.saturating_sub(app.scroll_from_bottom.min(bottom));
-    let active = app.active();
-    let title = active
-        .map(|row| {
-            format!(
-                " {} · {} · {} · {} · queue {} ",
-                row.meta.title,
-                row.meta.provider,
-                app.connection,
-                app.run_state.label(),
-                app.queue_items.len()
-            )
-        })
-        .unwrap_or_else(|| " Transcript ".to_owned());
+    let title = transcript_title(app);
     frame.render_widget(
         paragraph
             .block(
@@ -548,32 +707,348 @@ fn draw_transcript(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
-fn entry_lines(entry: &TranscriptEntry) -> Vec<Line<'static>> {
+fn transcript_title(app: &App) -> Line<'static> {
+    let Some(row) = app.active() else {
+        return Line::from(" Transcript ");
+    };
+    let tick = app.anim.frame;
+    let dim = Style::default().fg(Color::DarkGray);
+    let (dot, dot_color) = if app.connection == "connected" {
+        ("●", Color::Green)
+    } else if app.connection_pending() {
+        ("●", crate::anim::pulse(tick, Color::Yellow, Color::DarkGray))
+    } else {
+        ("●", Color::Red)
+    };
+    let (state_marker, state_color) = match app.run_state {
+        RunState::Idle => ("", Color::DarkGray),
+        RunState::Running => (crate::anim::spinner(tick), Color::Cyan),
+        RunState::WaitingApproval => (glyph::DIAMOND, crate::anim::pulse(tick, Color::Yellow, Color::DarkGray)),
+        RunState::WaitingInput => ("?", crate::anim::pulse(tick, Color::Magenta, Color::DarkGray)),
+        RunState::Cancelling => (crate::anim::spinner(tick), Color::Red),
+    };
+    let mut spans = vec![
+        Span::styled(
+            format!(" {} ", row.meta.title),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("· {} · ", row.meta.provider), dim),
+        Span::styled(format!("{dot} "), Style::default().fg(dot_color)),
+        Span::styled(app.connection.clone(), dim),
+        Span::styled(" · ", dim),
+    ];
+    if !state_marker.is_empty() {
+        spans.push(Span::styled(
+            format!("{state_marker} "),
+            Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::styled(
+        app.run_state.label().to_owned(),
+        Style::default().fg(if app.run_state == RunState::Idle {
+            Color::DarkGray
+        } else {
+            state_color
+        }),
+    ));
+    spans.push(Span::styled(
+        format!(" · queue {} ", app.queue_items.len()),
+        if app.queue_items.is_empty() {
+            dim
+        } else {
+            Style::default().fg(Color::Magenta)
+        },
+    ));
+    Line::from(spans)
+}
+
+/// Per-frame facts an entry needs to draw its live parts.
+#[derive(Clone, Copy, Default)]
+struct Live {
+    tick: u64,
+    /// The assistant reply is still streaming: show a blinking caret.
+    streaming: bool,
+    /// The newest tool call of a running turn: spin instead of a dot.
+    working_tool: bool,
+}
+
+fn entry_lines(entry: &TranscriptEntry, live: Live) -> Vec<Line<'static>> {
+    let mut lines = match entry.kind {
+        EntryKind::User => user_lines(&entry.text),
+        EntryKind::Assistant => assistant_lines(&entry.text),
+        EntryKind::Thinking => labelled_lines(
+            &entry.text,
+            glyph::THINK,
+            Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD | Modifier::ITALIC),
+            "  │ ",
+            Style::default().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+        ),
+        EntryKind::Tool => tool_lines(&entry.text, live),
+        EntryKind::Error => entry
+            .text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("{} ", if index == 0 { glyph::CROSS } else { " " }),
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        line.to_owned(),
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    ),
+                ])
+            })
+            .collect(),
+        EntryKind::Status => entry
+            .text
+            .lines()
+            .enumerate()
+            .map(|(index, line)| {
+                Line::from(vec![
+                    Span::styled(
+                        if index == 0 { "› " } else { "  " },
+                        Style::default().fg(Color::Green).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(line.to_owned(), Style::default().fg(Color::Green)),
+                ])
+            })
+            .collect(),
+        EntryKind::Muted => entry
+            .text
+            .lines()
+            .map(|line| Line::styled(line.to_owned(), Style::default().fg(Color::DarkGray)))
+            .collect(),
+    };
+    if live.streaming {
+        let caret = Span::styled(
+            if crate::anim::blink(live.tick) { "▌" } else { " " },
+            Style::default().fg(Color::Magenta),
+        );
+        match lines.last_mut() {
+            Some(line) => line.spans.push(caret),
+            None => lines.push(Line::from(caret)),
+        }
+    }
     let alignment = if entry.kind == EntryKind::User {
         Alignment::Right
     } else {
         Alignment::Left
     };
-    let style = match entry.kind {
-        EntryKind::User => Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD),
-        EntryKind::Assistant => Style::default().fg(Color::White),
-        EntryKind::Thinking => Style::default()
-            .fg(Color::DarkGray)
-            .add_modifier(Modifier::ITALIC),
-        EntryKind::Tool => Style::default().fg(Color::Yellow),
-        EntryKind::Error => Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-        EntryKind::Status => Style::default().fg(Color::Green),
-        EntryKind::Muted => Style::default().fg(Color::DarkGray),
-    };
-    let mut lines: Vec<Line<'static>> = entry
-        .text
-        .lines()
-        .map(|line| Line::styled(line.to_owned(), style).alignment(alignment))
-        .collect();
+    for line in &mut lines {
+        line.alignment = Some(alignment);
+    }
     lines.push(Line::default());
     lines
+}
+
+fn user_lines(text: &str) -> Vec<Line<'static>> {
+    let mut parts = text.lines();
+    let label = parts.next().unwrap_or("You").to_owned();
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            label,
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    lines.extend(parts.map(|line| {
+        Line::from(vec![
+            Span::styled(line.to_owned(), Style::default().fg(Color::White)),
+            Span::styled(" │", Style::default().fg(Color::Cyan)),
+        ])
+    }));
+    lines
+}
+
+/// A bold header line (the entry's first line) and a gutter on the rest.
+fn labelled_lines(
+    text: &str,
+    marker: &'static str,
+    header: Style,
+    gutter: &'static str,
+    body: Style,
+) -> Vec<Line<'static>> {
+    let mut parts = text.lines();
+    let mut lines = vec![Line::from(vec![
+        Span::styled(format!("{marker} "), header),
+        Span::styled(parts.next().unwrap_or("").to_owned(), header),
+    ])];
+    lines.extend(parts.map(|line| {
+        Line::from(vec![
+            Span::styled(gutter, body.remove_modifier(Modifier::ITALIC)),
+            Span::styled(line.to_owned(), body),
+        ])
+    }));
+    lines
+}
+
+fn tool_lines(text: &str, live: Live) -> Vec<Line<'static>> {
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| {
+            if index == 0 {
+                if let Some(label) = line.strip_prefix("● ") {
+                    let (marker, color) = if live.working_tool {
+                        (crate::anim::spinner(live.tick), Color::Cyan)
+                    } else {
+                        ("●", Color::Yellow)
+                    };
+                    let mut spans = vec![Span::styled(
+                        format!("{marker} "),
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    )];
+                    if live.working_tool {
+                        spans.extend(crate::anim::shimmer(
+                            label,
+                            live.tick,
+                            Style::default().fg(Color::Yellow),
+                            Color::White,
+                        ));
+                    } else {
+                        spans.push(Span::styled(label.to_owned(), Style::default().fg(Color::Yellow)));
+                    }
+                    return Line::from(spans);
+                }
+            }
+            let trimmed = line.trim_start();
+            let style = if trimmed.starts_with("failed:") {
+                Style::default().fg(Color::Red)
+            } else if trimmed.starts_with("ok:") {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                Style::default().fg(Color::Yellow)
+            };
+            Line::styled(line.to_owned(), style)
+        })
+        .collect()
+}
+
+/// Assistant replies: a header, then a light Markdown pass (headings,
+/// bullets, quotes, rules, fenced code, `inline code` and **bold**) so
+/// structure reads at a glance without a full Markdown engine.
+fn assistant_lines(text: &str) -> Vec<Line<'static>> {
+    let mut parts = text.lines();
+    let header = Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::from(vec![
+        Span::styled(format!("{} ", glyph::DIAMOND), header),
+        Span::styled(parts.next().unwrap_or("Assistant").to_owned(), header),
+    ])];
+    let mut in_code = false;
+    let code_gutter = Style::default().fg(Color::DarkGray);
+    for raw in parts {
+        let trimmed = raw.trim_start();
+        if let Some(lang) = trimmed.strip_prefix("```") {
+            if in_code {
+                lines.push(Line::styled(format!("  {}", glyph::CODE_BOTTOM), code_gutter));
+            } else {
+                let lang = lang.trim();
+                lines.push(Line::styled(
+                    if lang.is_empty() {
+                        format!("  {}", glyph::CODE_TOP)
+                    } else {
+                        format!("  {} {lang}", glyph::CODE_TOP)
+                    },
+                    code_gutter,
+                ));
+            }
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            lines.push(Line::from(vec![
+                Span::styled("  │ ", code_gutter),
+                Span::styled(raw.to_owned(), Style::default().fg(Color::LightYellow)),
+            ]));
+            continue;
+        }
+        lines.push(markdown_line(raw));
+    }
+    lines
+}
+
+fn markdown_line(raw: &str) -> Line<'static> {
+    let trimmed = raw.trim_start();
+    let indent = &raw[..raw.len() - trimmed.len()];
+    let body = Style::default().fg(Color::White);
+    if trimmed.starts_with('#') {
+        let level = trimmed.chars().take_while(|c| *c == '#').count();
+        if let Some(title) = trimmed[level..].strip_prefix(' ') {
+            let mut style = Style::default().fg(Color::Magenta).add_modifier(Modifier::BOLD);
+            if level == 1 {
+                style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(inline_spans(title, style));
+            return Line::from(spans);
+        }
+    }
+    if !trimmed.is_empty() && trimmed.len() >= 3 && trimmed.chars().all(|c| c == '-' || c == '*' || c == '_') {
+        return Line::styled(format!("  {}", "─".repeat(24)), Style::default().fg(Color::DarkGray));
+    }
+    if let Some(quote) = trimmed.strip_prefix('>') {
+        let mut spans = vec![Span::styled(format!("  {indent}│ "), Style::default().fg(Color::DarkGray))];
+        spans.extend(inline_spans(
+            quote.trim_start(),
+            Style::default().fg(Color::Gray).add_modifier(Modifier::ITALIC),
+        ));
+        return Line::from(spans);
+    }
+    for bullet in ["- ", "* ", "+ "] {
+        if let Some(item) = trimmed.strip_prefix(bullet) {
+            let (marker, item) = if let Some(rest) = item.strip_prefix("[x] ").or_else(|| item.strip_prefix("[X] ")) {
+                (Span::styled("✓ ", Style::default().fg(Color::Green)), rest)
+            } else if let Some(rest) = item.strip_prefix("[ ] ") {
+                (Span::styled("○ ", Style::default().fg(Color::DarkGray)), rest)
+            } else {
+                (Span::styled("• ", Style::default().fg(Color::Magenta)), item)
+            };
+            let mut spans = vec![Span::raw(format!("  {indent}")), marker];
+            spans.extend(inline_spans(item, body));
+            return Line::from(spans);
+        }
+    }
+    let mut spans = vec![Span::raw("  ")];
+    spans.extend(inline_spans(raw, body));
+    Line::from(spans)
+}
+
+/// `code` and **bold** inside a line; unmatched markers stay literal.
+fn inline_spans(text: &str, base: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let tick = rest.find('`');
+        let bold = rest.find("**");
+        let next = match (tick, bold) {
+            (Some(t), Some(b)) => Some((t.min(b), t < b)),
+            (Some(t), None) => Some((t, true)),
+            (None, Some(b)) => Some((b, false)),
+            (None, None) => None,
+        };
+        let Some((start, is_code)) = next else {
+            spans.push(Span::styled(rest.to_owned(), base));
+            break;
+        };
+        let marker = if is_code { "`" } else { "**" };
+        let after = &rest[start + marker.len()..];
+        let Some(end) = after.find(marker).filter(|end| *end > 0) else {
+            spans.push(Span::styled(rest[..start + marker.len()].to_owned(), base));
+            rest = after;
+            continue;
+        };
+        if start > 0 {
+            spans.push(Span::styled(rest[..start].to_owned(), base));
+        }
+        let inner = after[..end].to_owned();
+        spans.push(if is_code {
+            Span::styled(inner, Style::default().fg(Color::LightYellow))
+        } else {
+            Span::styled(inner, base.add_modifier(Modifier::BOLD))
+        });
+        rest = &after[end + marker.len()..];
+    }
+    spans
 }
 
 fn draw_search_bar(frame: &mut Frame, area: Rect, search: &SearchState) {
@@ -641,9 +1116,10 @@ fn footer_right(app: &App) -> String {
             .context_percent
             .map(|percent| format!("{percent:.1}% context · "))
             .unwrap_or_default();
-        format!("{context}Enter send · Ctrl+F search · Esc navigator · Tab panes ")
+        let threads = if app.nav_hidden { "show" } else { "hide" };
+        format!("{context}Enter send · Ctrl+F search · Ctrl+T {threads} threads · Esc navigator · Tab panes ")
     } else {
-        "Tab panes · Enter open/fold · Ctrl+F search · i chat · u queue · c cancel · d delete · p/t/n create · q quit "
+        "Tab panes · Enter open/fold · Ctrl+F search · Ctrl+T hide threads · i chat · u queue · c cancel · d delete · p/t/n create · q quit "
             .to_owned()
     }
 }
@@ -1085,7 +1561,7 @@ mod tests {
         let lines = entry_lines(&TranscriptEntry {
             kind: EntryKind::User,
             text: "You\nHello".to_owned(),
-        });
+        }, Live::default());
 
         assert_eq!(lines[0].alignment, Some(Alignment::Right));
         assert_eq!(lines[1].alignment, Some(Alignment::Right));
@@ -1096,7 +1572,7 @@ mod tests {
         let lines = entry_lines(&TranscriptEntry {
             kind: EntryKind::Assistant,
             text: "Assistant\nHello".to_owned(),
-        });
+        }, Live::default());
 
         assert_eq!(lines[0].alignment, Some(Alignment::Left));
         assert_eq!(lines[1].alignment, Some(Alignment::Left));
@@ -1146,6 +1622,124 @@ mod tests {
         assert!(rendered.contains("Answer:"));
     }
 
+    fn plain(lines: &[Line]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn assistant_markdown_gets_structure_not_markers() {
+        let lines = entry_lines(
+            &TranscriptEntry {
+                kind: EntryKind::Assistant,
+                text: "Assistant\n## Steps\n- run `cargo test`\n- **then** ship\n```rust\nfn main() {}\n```"
+                    .to_owned(),
+            },
+            Live::default(),
+        );
+        let text = plain(&lines);
+        assert!(text[1].contains("Steps") && !text[1].contains('#'));
+        assert!(text[2].contains("• run cargo test"));
+        assert!(text[3].contains("• then ship") && !text[3].contains("**"));
+        assert!(text[4].contains("rust"));
+        assert!(text[5].ends_with("fn main() {}"));
+        // Unmatched markers stay literal so `**kwargs` and `*.py` survive.
+        let lines = entry_lines(
+            &TranscriptEntry { kind: EntryKind::Assistant, text: "Assistant\nf(**kwargs) on `x".to_owned() },
+            Live::default(),
+        );
+        assert_eq!(plain(&lines)[1], "  f(**kwargs) on `x");
+    }
+
+    #[test]
+    fn live_tool_spins_and_streaming_reply_shows_a_caret() {
+        let tool = TranscriptEntry { kind: EntryKind::Tool, text: "● Read file".to_owned() };
+        let idle = plain(&entry_lines(&tool, Live::default()));
+        assert_eq!(idle[0], "● Read file");
+        let busy = plain(&entry_lines(&tool, Live { tick: 0, working_tool: true, streaming: false }));
+        assert_eq!(busy[0], format!("{} Read file", crate::anim::spinner(0)));
+
+        let reply = TranscriptEntry { kind: EntryKind::Assistant, text: "Assistant\nHel".to_owned() };
+        let streaming = plain(&entry_lines(&reply, Live { tick: 0, streaming: true, working_tool: false }));
+        assert!(streaming[1].ends_with("Hel▌"));
+    }
+
+    #[test]
+    fn plan_dock_shows_progress_and_lingers_when_complete() {
+        let mut app = App::new(
+            "http://localhost".to_owned(),
+            crate::api::Health::default(),
+            crate::api::SessionTree::default(),
+            None,
+        );
+        app.active_session_id = Some("ses_1".to_owned());
+        app.plan_items = vec![
+            PlanItem { content: "Inspect".to_owned(), status: "completed".to_owned() },
+            PlanItem { content: "Build".to_owned(), status: "in_progress".to_owned() },
+        ];
+        let start = std::time::Instant::now();
+        for _ in 0..40 {
+            app.observe(start);
+        }
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let rendered = rendered_text(&terminal);
+        assert!(rendered.contains("1/2 ·  50%"));
+        assert!(rendered.contains("2. "));
+
+        app.plan_items[1].status = "completed".to_owned();
+        app.observe(start);
+        assert!(app.show_plan(), "a just-finished plan lingers");
+        for _ in 0..40 {
+            app.observe(start);
+        }
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let rendered = rendered_text(&terminal);
+        assert!(rendered.contains("complete"));
+        assert!(rendered.contains("2/2 · 100%"));
+        app.observe(start + crate::anim::PLAN_DONE_LINGER);
+        assert!(!app.show_plan(), "then folds away");
+        app.connection = "connected".to_owned();
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn ctrl_t_hides_navigator_only_with_an_open_thread() {
+        let mut app = App::new(
+            "http://localhost".to_owned(),
+            crate::api::Health::default(),
+            crate::api::SessionTree::default(),
+            None,
+        );
+        app.toggle_navigator();
+        assert!(!app.nav_hidden, "no thread open: the navigator stays");
+        assert!(app.notice.is_some());
+
+        app.active_session_id = Some("ses_1".to_owned());
+        app.toggle_navigator();
+        assert!(app.nav_hidden);
+        assert_eq!(app.pane_focus, PaneFocus::Conversation);
+        app.sync_navigator();
+        assert!(app.nav_hidden, "conversation focus keeps it hidden");
+
+        let backend = ratatui::backend::TestBackend::new(100, 20);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+        let screen: String = terminal.backend().buffer().content().iter().map(|c| c.symbol()).collect();
+        assert!(!screen.contains("Projects ("), "navigator is not drawn");
+        assert!(footer_right(&app).contains("Ctrl+T show threads"));
+
+        app.pane_focus = PaneFocus::Navigator; // Tab or Esc
+        app.sync_navigator();
+        assert!(!app.nav_hidden, "focusing the navigator brings it back");
+
+        app.toggle_navigator();
+        app.toggle_navigator();
+        assert!(!app.nav_hidden, "Ctrl+T again shows it");
+    }
+
     #[test]
     fn conversation_footer_shows_rounded_context_before_key_hints() {
         let mut app = App::new(
@@ -1159,7 +1753,7 @@ mod tests {
 
         assert_eq!(
             footer_right(&app),
-            "0.6% context · Enter send · Ctrl+F search · Esc navigator · Tab panes "
+            "0.6% context · Enter send · Ctrl+F search · Ctrl+T hide threads · Esc navigator · Tab panes "
         );
     }
 

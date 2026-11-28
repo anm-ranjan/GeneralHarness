@@ -1,3 +1,4 @@
+mod anim;
 mod api;
 mod app;
 mod args;
@@ -197,13 +198,23 @@ async fn run_ui(
     generation: &mut u64,
     stream_task: &mut Option<JoinHandle<()>>,
 ) -> Result<()> {
+    let mut ticker = tokio::time::interval(anim::FRAME);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         while let Ok(update) = updates_rx.try_recv() {
             apply_update(app, update, *generation, actions_tx);
         }
+        app.sync_navigator();
+        app.observe(std::time::Instant::now());
         terminal.draw(|frame| ui::draw(frame, app))?;
 
         let input = tokio::select! {
+            // Frames only tick while something on screen moves; idle
+            // sessions redraw on input and stream events alone.
+            _ = ticker.tick(), if app.is_animating() => {
+                app.anim.frame = app.anim.frame.wrapping_add(1);
+                continue;
+            }
             update = updates_rx.recv() => {
                 if let Some(update) = update {
                     apply_update(app, update, *generation, actions_tx);
@@ -280,6 +291,10 @@ async fn run_ui(
         }
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('f') {
             app.open_search();
+            continue;
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('t') {
+            app.toggle_navigator();
             continue;
         }
         if app.pending_question.is_some() {

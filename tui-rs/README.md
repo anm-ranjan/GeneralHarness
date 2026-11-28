@@ -76,6 +76,9 @@ newline support; classic `cmd.exe` windows need `Alt+Enter` instead.
 - `Ctrl+U`: clear the composer draft
 - `Ctrl+C`: cancel the open session's active run from any pane
 - `Ctrl+O`: load the previous page of older stored events into the transcript
+- `Ctrl+T`: hide or show the projects/threads pane so the conversation uses
+  the full width (needs an open thread); `Tab` or `Esc` to the navigator also
+  brings it back
 - `u`: open the queued-messages panel for the open session (navigator focus);
   inside it `j`/`k` select, `K`/`J` move the item up/down, `d` deletes, and
   `Esc` closes

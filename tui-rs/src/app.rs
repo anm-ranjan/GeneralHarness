@@ -487,6 +487,9 @@ pub struct App {
     pub drafts: std::collections::HashMap<String, ComposerDraft>,
     pub sent_history: std::collections::HashMap<String, Vec<String>>,
     assistant_delta_index: Option<usize>,
+    pub anim: crate::anim::AnimState,
+    /// Ctrl+T hid the projects/threads pane; the conversation takes the full width.
+    pub nav_hidden: bool,
 }
 
 impl App {
@@ -569,11 +572,102 @@ impl App {
             drafts: std::collections::HashMap::new(),
             sent_history: std::collections::HashMap::new(),
             assistant_delta_index: None,
+            anim: crate::anim::AnimState::default(),
+            nav_hidden: false,
         }
     }
 
     pub fn selected(&self) -> Option<&NavRow> {
         self.rows.get(self.cursor)
+    }
+
+    /// Transcript index of the assistant reply that is still streaming.
+    pub fn streaming_index(&self) -> Option<usize> {
+        self.assistant_delta_index
+    }
+
+    /// Share of plan items completed, 0.0–1.0.
+    pub fn plan_fraction(&self) -> f64 {
+        if self.plan_items.is_empty() {
+            return 0.0;
+        }
+        let done = self
+            .plan_items
+            .iter()
+            .filter(|item| item.status == "completed")
+            .count();
+        done as f64 / self.plan_items.len() as f64
+    }
+
+    /// The plan dock shows while work remains, and lingers briefly in its
+    /// "complete" state once the last item finishes.
+    pub fn show_plan(&self) -> bool {
+        self.has_active_plan()
+            || (!self.plan_items.is_empty() && self.anim.plan_done_at.is_some())
+    }
+
+    /// Whether the connection label describes a dial in progress.
+    pub fn connection_pending(&self) -> bool {
+        self.connection.starts_with("connecting") || self.connection.contains("retrying")
+    }
+
+    /// Something on screen moves, so the loop should keep ticking frames.
+    pub fn is_animating(&self) -> bool {
+        self.run_state != RunState::Idle
+            || self.composer.state.submitting
+            || self.anim.plan_done_at.is_some()
+            || !self.anim.progress_settled(self.plan_fraction())
+            || (self.active_session_id.is_some() && self.connection_pending())
+    }
+
+    /// Ctrl+T: hide or show the projects/threads pane. Hiding needs an open
+    /// thread, because only the conversation pane stays on screen.
+    pub fn toggle_navigator(&mut self) {
+        if self.nav_hidden {
+            self.nav_hidden = false;
+        } else if self.active_session_id.is_none() {
+            self.notice = Some("Open a thread before hiding the navigator (Ctrl+T).".to_owned());
+        } else {
+            self.nav_hidden = true;
+            self.pane_focus = PaneFocus::Conversation;
+        }
+    }
+
+    /// Anything that moves focus to the navigator (Tab, Esc, a closed thread)
+    /// brings the pane back, so focus never lands on a hidden pane.
+    pub fn sync_navigator(&mut self) {
+        if self.pane_focus == PaneFocus::Navigator || self.active_session_id.is_none() {
+            self.nav_hidden = false;
+        }
+    }
+
+    /// Fold state changes since the last pass into the animation clock:
+    /// run start time, eased plan progress and the plan-complete linger.
+    pub fn observe(&mut self, now: std::time::Instant) {
+        match (self.run_state, self.anim.run_started) {
+            (RunState::Idle, Some(_)) => self.anim.run_started = None,
+            (state, None) if state != RunState::Idle => self.anim.run_started = Some(now),
+            _ => {}
+        }
+        let active = self.has_active_plan();
+        if active {
+            self.anim.plan_done_at = None;
+        } else if self.anim.plan_was_active && !self.plan_items.is_empty() {
+            self.anim.plan_done_at = Some(now);
+        }
+        self.anim.plan_was_active = active;
+        if self
+            .anim
+            .plan_done_at
+            .is_some_and(|at| now.duration_since(at) >= crate::anim::PLAN_DONE_LINGER)
+        {
+            self.anim.plan_done_at = None;
+        }
+        if self.plan_items.is_empty() {
+            self.anim.plan_progress = 0.0;
+        } else {
+            self.anim.ease_progress(self.plan_fraction());
+        }
     }
 
     pub fn has_active_plan(&self) -> bool {
@@ -776,6 +870,10 @@ impl App {
             None
         };
         self.plan_items = latest_plan(&loaded.events);
+        // A replayed plan is not a fresh completion: no linger, no easing.
+        self.anim.plan_was_active = self.has_active_plan();
+        self.anim.plan_done_at = None;
+        self.anim.plan_progress = self.plan_fraction();
         self.run_state = if self.pending_question.is_some() {
             RunState::WaitingInput
         } else if self.pending_approval.is_some() {
