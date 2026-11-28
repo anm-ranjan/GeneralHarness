@@ -2507,6 +2507,16 @@ def run_agent(
             # image_read output: tool messages carry text only, so the images
             # follow the results as one user message.
             tool_images: list[tuple[str, dict]] = []
+            # Commentary before tool calls is normally not shown. Before a
+            # question it usually explains the question, so it is kept.
+            preamble = assistant_msg.get("content")
+            if (
+                ui
+                and isinstance(preamble, str)
+                and preamble.strip()
+                and any((tc.get("function") or {}).get("name") == "ask_user" for tc in assistant_msg["tool_calls"])
+            ):
+                ui.show_assistant_markdown(preamble.strip())
             for tool_call in assistant_msg["tool_calls"]:
                 if cancel_event and cancel_event.is_set():
                     interrupted = True

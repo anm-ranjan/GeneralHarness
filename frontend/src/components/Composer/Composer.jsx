@@ -11,6 +11,7 @@ import useSessionTree from '../../hooks/useSessionTree'
 import { hostStorageKey } from '../../fleet'
 import { audioBlobToWav } from '../../audioWav'
 import { continueList, toggleMarker } from '../../textFormat'
+import { keepCaretVisible } from '../../caretScroll'
 import { acpAgentEnabled, isAcpProvider, signInNotice } from '../../acpAgents'
 import useAcpStatus from '../../hooks/useAcpStatus'
 
@@ -153,8 +154,13 @@ export default function Composer() {
     if (!el) return
     const max = Math.round(window.innerHeight * 0.32)
     const min = 52
+    const top = el.scrollTop
     el.style.height = 'auto'
     el.style.height = `${Math.min(Math.max(el.scrollHeight, min), max)}px`
+    // Collapsing to 'auto' loses the scroll position; restore it, then make
+    // sure the caret (a new line from Shift+Enter, say) is in view.
+    el.scrollTop = top
+    keepCaretVisible(el)
   }
 
   async function stashPrompt() {

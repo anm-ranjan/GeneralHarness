@@ -4,7 +4,7 @@ import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 
@@ -111,6 +111,28 @@ class NativeAskToolTests(unittest.TestCase):
         self.assertTrue(
             agent._ask_user({"question": "q", "options": "not a list"}, FakeAskUI()).startswith("ERROR")
         )
+
+    def test_text_before_a_question_is_shown_and_other_commentary_is_not(self):
+        for tool, content, shown in (
+            ("ask_user", "  I found two parsers.\n", ["I found two parsers.", "done"]),
+            ("ask_user", "", ["done"]),
+            ("list_dir", "Looking around first.", ["done"]),
+        ):
+            with self.subTest(tool=tool, content=content):
+                call = {"role": "assistant", "content": content, "tool_calls": [{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": tool, "arguments": '{"question": "Which parser?"}'},
+                }]}
+                responses = iter([
+                    {"choices": [{"message": call, "finish_reason": "tool_calls"}]},
+                    {"choices": [{"message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]},
+                ])
+                ui = Mock(run_settings={"verbose_tools": False})
+                with patch.object(agent, "log_interaction"), \
+                        patch.object(agent, "execute_tool", return_value="The user answered: first"):
+                    agent.run_agent("parse it", [{"role": "system", "content": "rules"}], max_iterations=3,
+                                    ui=ui, api_caller=lambda *a, **kw: next(responses))
+                self.assertEqual([c.args[0] for c in ui.show_assistant_markdown.call_args_list], shown)
 
     def test_the_tool_is_offered_to_the_model(self):
         names = {t["function"]["name"] for t in agent.TOOLS}
