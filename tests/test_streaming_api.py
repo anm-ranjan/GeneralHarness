@@ -73,8 +73,8 @@ class AssembleStreamedResponseTests(unittest.TestCase):
         self.assertEqual(call["id"], "call_1")
         self.assertEqual(call["function"]["name"], "file_read")
         self.assertEqual(json.loads(call["function"]["arguments"]), {"file_path": "a.py"})
-        # Commentary preceding tool calls stops streaming once tool deltas appear.
-        self.assertEqual("".join(ui.deltas), "Let me check.")
+        # Short commentary preceding tool calls is held back, never shown.
+        self.assertEqual(ui.deltas, [])
 
     def test_ignores_blank_and_malformed_lines(self):
         message, finish_reason, usage, model = agent._assemble_streamed_response(
@@ -148,9 +148,29 @@ class DeltaStreamerTests(unittest.TestCase):
         streamer.close()
         self.assertEqual("".join(ui.deltas), "text ending in <")
 
-    def test_suppress_stops_all_output(self):
+    def test_long_text_streams_before_the_end(self):
+        ui = _RecordingUI()
+        streamer = agent._DeltaStreamer(ui, interval=0, hold_chars=20)
+        streamer.feed("<think>long private reasoning text</think>short ")
+        self.assertEqual(ui.deltas, [])
+        streamer.feed("and then a longer answer")
+        self.assertEqual("".join(ui.deltas), "short and then a longer answer")
+        streamer.feed("!")
+        streamer.close()
+        self.assertEqual("".join(ui.deltas), "short and then a longer answer!")
+
+    def test_held_narration_before_a_tool_call_is_dropped(self):
         ui = _RecordingUI()
         streamer = agent._DeltaStreamer(ui, interval=0)
+        streamer.feed("The user wants the config. I should first read it ")
+        streamer.feed("and then check the paths before answering.")
+        streamer.suppress()
+        streamer.close()
+        self.assertEqual(ui.deltas, [])
+
+    def test_suppress_stops_all_output(self):
+        ui = _RecordingUI()
+        streamer = agent._DeltaStreamer(ui, interval=0, hold_chars=0)
         streamer.feed("before")
         streamer.suppress()
         streamer.feed("after")

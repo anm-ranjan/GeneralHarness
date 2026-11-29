@@ -219,16 +219,25 @@ class _DeltaStreamer:
     trace from the assembled message afterwards). Emission stops permanently
     once tool-call deltas appear so commentary preceding tool calls does not
     stream into a bubble the transcript never persists.
+
+    Tool-call deltas come after that commentary, so nothing is shown until
+    ``hold_chars`` of visible text have arrived: short narration before a
+    tool call never flashes up and vanishes. A short final answer appears
+    whole with the assistant message instead.
     """
 
-    def __init__(self, ui, interval: float = 0.08):
+    HOLD_CHARS = 400
+
+    def __init__(self, ui, interval: float = 0.08, hold_chars: int | None = None):
         self._ui = ui
         self._interval = interval
+        self._hold_chars = self.HOLD_CHARS if hold_chars is None else hold_chars
         self._buffer = ""
         self._out = ""
         self._in_think = False
         self._last_flush = 0.0
         self._suppressed = False
+        self._released = self._hold_chars <= 0
 
     def suppress(self) -> None:
         self._suppressed = True
@@ -240,6 +249,10 @@ class _DeltaStreamer:
             return
         self._buffer += text
         self._drain()
+        if not self._released:
+            if len(self._out.strip()) < self._hold_chars:
+                return
+            self._released = True
         import time
         if self._out and (time.monotonic() - self._last_flush) >= self._interval:
             self._flush()

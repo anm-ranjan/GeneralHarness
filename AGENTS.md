@@ -251,6 +251,11 @@ if the user should be asked about it.
   assistant content must not re-enter model context. Startup resets sessions
   left as `running` back to `idle`; replay must not recreate live thinking or
   progress indicators for idle sessions.
+- **Streamed text hold** (`_DeltaStreamer.HOLD_CHARS`, 400, native provider):
+  no `assistant_delta` is sent until that much visible text has arrived, so
+  narration before a tool call never flashes up and is then cleared; short
+  answers appear whole with `assistant_message`. The `ask_user` preamble is
+  sent from the finished message and is not affected.
 - **Thinking traces** are stripped from context and shown as collapsible blocks
   only in verbose mode. Plain-text thinking streamed as `reasoning_content` or
   `reasoning` is collected under a private `_reasoning_text` key for display;
