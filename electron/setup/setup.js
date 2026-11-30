@@ -125,6 +125,14 @@ async function validate(name) {
     }
     setStatus("paths-status", "");
   }
+  if (name === "mcp") {
+    const problem = mcpProblem();
+    if (problem) {
+      setStatus("mcp-status", problem, "bad");
+      return "mcp";
+    }
+    setStatus("mcp-status", "");
+  }
   if (name === "fleet" && $("fleet-enabled").checked) {
     const problem = fleetProblem();
     if (problem) {
@@ -218,6 +226,7 @@ async function loadAnswers() {
   }
   state.answers = result.answers;
   state.credentials = result.credentials;
+  state.mcpSettingsSaved = Boolean(result.mcpSettingsSaved);
   state.loaded = true;
   fill(result.answers);
   return true;
@@ -297,6 +306,12 @@ function fill(a) {
   $("fleet-hosts").innerHTML = "";
   fleet.hosts.filter((h) => h.id !== fleet.self).forEach((h) => addHostRow(h));
   updateFleet();
+
+  $("mcp-enabled").checked = a.mcp.enabled;
+  $("mcp-servers").innerHTML = "";
+  a.mcp.servers.forEach((m) => addMcpRow(m));
+  $("mcp-note").hidden = !state.mcpSettingsSaved;
+  updateMcp();
 }
 
 function suggestHostId(name) {
@@ -378,6 +393,7 @@ function collect() {
           ],
         }
       : { enabled: false, self: "", pollSeconds: 10, hosts: [] },
+    mcp: { enabled: $("mcp-enabled").checked, servers: mcpRows() },
   };
 }
 
@@ -618,6 +634,91 @@ function updateFleet() {
   $("fleet-box").hidden = !$("fleet-enabled").checked;
 }
 
+// ── 6b. MCP servers ──────────────────────────────────────────────────────
+
+const DRAWIO_MCP = { name: "drawio", target: "npx -y @drawio/mcp", enabled: true };
+
+function addMcpRow(values = {}) {
+  const tr = document.createElement("tr");
+  for (const [key, placeholder] of [["name", "drawio"], ["target", "npx -y @drawio/mcp"]]) {
+    const td = document.createElement("td");
+    const input = document.createElement("input");
+    input.placeholder = placeholder;
+    input.spellcheck = false;
+    input.dataset.key = key;
+    input.value = values[key] ?? "";
+    td.appendChild(input);
+    tr.appendChild(td);
+  }
+  const onCell = document.createElement("td");
+  const on = document.createElement("input");
+  on.type = "checkbox";
+  on.dataset.key = "enabled";
+  on.checked = values.enabled !== false;
+  on.title = "Start this server";
+  onCell.appendChild(on);
+  tr.appendChild(onCell);
+  const td = document.createElement("td");
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "link";
+  remove.textContent = "Remove";
+  remove.addEventListener("click", () => { tr.remove(); updateMcp(); });
+  td.appendChild(remove);
+  tr.appendChild(td);
+  $("mcp-servers").appendChild(tr);
+  updateMcp();
+}
+
+// Rows as the config writer takes them; fields setup does not edit (env,
+// headers, approval, ...) come along from the loaded config by name.
+function mcpRows() {
+  const known = Object.fromEntries((state.answers?.mcp?.servers || []).map((m) => [m.name, m.extra || {}]));
+  return [...$("mcp-servers").querySelectorAll("tr")]
+    .map((tr) => {
+      const field = (key) => tr.querySelector(`[data-key="${key}"]`);
+      const name = field("name").value.trim();
+      return { name, target: field("target").value.trim(), enabled: field("enabled").checked, extra: known[name] || {} };
+    })
+    .filter((row) => row.name || row.target);
+}
+
+// Same rules as mcpServerEntries in installer/lib/config.cjs, which checks again on save.
+function mcpProblem() {
+  const names = new Set();
+  for (const row of mcpRows()) {
+    if (!/^[A-Za-z0-9_-]{1,32}$/.test(row.name)) return `MCP server "${row.name}": use 1-32 letters, digits, - or _ (no spaces).`;
+    if (names.has(row.name)) return `MCP server "${row.name}" is listed twice.`;
+    names.add(row.name);
+    if (!row.target) return `MCP server "${row.name}": enter a command line or an http address.`;
+    if (!/^https?:\/\//i.test(row.target) && !commandLineCloses(row.target)) {
+      return `MCP server "${row.name}": a quote in the command line is not closed.`;
+    }
+  }
+  return "";
+}
+
+// Whether every quote in a command line is closed (splitCommandLine in config.cjs).
+function commandLineCloses(text) {
+  let quote = "";
+  for (const ch of text) {
+    if (quote) { if (ch === quote) quote = ""; } else if (ch === "\"" || ch === "'") quote = ch;
+  }
+  return !quote;
+}
+
+function updateMcp() {
+  $("add-drawio").disabled = mcpRows().some((row) => row.name === DRAWIO_MCP.name);
+}
+
+async function checkNode() {
+  setStatus("mcp-status", "Looking for Node.js…");
+  const result = await api.checkNode();
+  setStatus("mcp-status", result.ok
+    ? `Found Node.js ${result.node} and npx ${result.npx}; npx servers such as draw.io can run.`
+    : "Node.js (npx) was not found. Install it to use npx servers such as draw.io; http servers work without it.", result.ok ? "ok" : "warn");
+}
+
 // ── 7. TUI ───────────────────────────────────────────────────────────────
 
 async function refreshCargo() {
@@ -672,6 +773,9 @@ function renderSummary() {
     ["Backend", `${a.server.host}:${a.server.port}`],
     ["Data folder", a.server.dataDir],
     ["Fleet", a.fleet.enabled ? a.fleet.hosts.map((h) => h.id).join(", ") : "off"],
+    ["MCP servers", a.mcp.enabled
+      ? (a.mcp.servers.map((m) => (m.enabled ? m.name : `${m.name} (off)`)).join(", ") || "on, none listed yet")
+      : "off"],
     ["Terminal UI", state.tuiBinary || "not built"],
   ];
   const list = $("summary");
@@ -793,6 +897,14 @@ function wire() {
 
   $("fleet-enabled").addEventListener("change", updateFleet);
   $("add-host").addEventListener("click", () => addHostRow());
+
+  $("add-mcp").addEventListener("click", () => addMcpRow());
+  $("add-drawio").addEventListener("click", () => {
+    addMcpRow(DRAWIO_MCP);
+    $("mcp-enabled").checked = true;
+  });
+  $("mcp-servers").addEventListener("input", updateMcp);
+  $("check-node").addEventListener("click", checkNode);
 
   $("build-tui").addEventListener("click", buildTui);
   $("recheck-cargo").addEventListener("click", refreshCargo);

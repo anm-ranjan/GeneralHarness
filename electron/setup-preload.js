@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("setupApi", {
   agyStatus: call("setup:agy-status"),
   agyInstall: call("setup:agy-install"),
   agyLogin: call("setup:agy-login"),
+  checkNode: call("setup:check-node"),
   checkCargo: call("setup:check-cargo"),
   buildTui: call("setup:build-tui"),
   installWhisper: call("setup:install-whisper"),

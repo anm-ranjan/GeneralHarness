@@ -880,6 +880,40 @@ async function stepFleet(server, scriptRoot = REPO_ROOT) {
   return { enabled: true, self: selfId, pollSeconds, hosts };
 }
 
+// ── MCP servers ──────────────────────────────────────────────────────
+
+/** Native's MCP servers: off unless asked; draw.io offered first. */
+async function stepMcp(hasCommand = (name) => probe(name, ['--version']).ok) {
+  heading('MCP servers (optional)');
+  info('Native threads can use tools of MCP (Model Context Protocol) servers, for example');
+  info('draw.io diagrams (npx -y @drawio/mcp, which needs Node.js). Calls ask for approval');
+  info('like shell commands. Environment, headers and approval: Settings > MCP in the app.');
+  if (!(await confirm('Let Native threads use MCP servers?', false))) return { enabled: false };
+  const servers = [];
+  if (await confirm(`Add the draw.io server (${core.DRAWIO_MCP.target})?`, true)) {
+    servers.push({ ...core.DRAWIO_MCP });
+    if (!hasCommand('npx')) warn('npx was not found. Install Node.js (https://nodejs.org) before using draw.io.');
+  }
+  while (await confirm(servers.length ? 'Add another MCP server?' : 'Add an MCP server?', !servers.length)) {
+    let name = '';
+    for (;;) {
+      name = (await text('Server name (letters, digits, - or _)', '')).trim();
+      if (!core.MCP_NAME_RE.test(name)) warn('Use 1-32 letters, digits, - or _ (no spaces).');
+      else if (servers.some((server) => server.name === name)) warn(`"${name}" is already listed.`);
+      else break;
+    }
+    for (;;) {
+      const target = (await text('Command line to start it, or the http address of a running server', '')).trim();
+      const row = { name, target, enabled: true };
+      const problem = core.mcpServersProblem([row]);
+      if (!problem) { servers.push(row); break; }
+      warn(problem);
+    }
+  }
+  if (!servers.length) warn('No servers listed: MCP stays on, and you can add servers in Settings > MCP.');
+  return { enabled: true, servers };
+}
+
 function findPython() {
   const candidates = [process.env.MYHARNESS_PYTHON, 'python3', 'python'].filter(Boolean);
   for (const candidate of candidates) {
@@ -1052,6 +1086,9 @@ function summary(answers) {
     const others = answers.fleet.hosts.filter((host) => host.id !== answers.fleet.self);
     console.log(`   ${bold('Fleet')}    this machine is "${answers.fleet.self}"; switch to ${others.map((h) => h.label).join(', ')} from the sidebar`);
   }
+  if (answers.mcp?.enabled) {
+    console.log(`   ${bold('MCP')}      ${answers.mcp.servers.map((server) => server.name).join(', ') || 'on, no servers yet'} (Settings > MCP for more)`);
+  }
   console.log(`   ${bold('Python')}   ./.venv (run.sh and Electron pick this up automatically)`);
   console.log(`   ${bold('Secrets')}  API keys are stored in this host's encrypted credential file and can be updated in Electron Settings.`);
 
@@ -1099,8 +1136,9 @@ async function main() {
   const frontends = await stepFrontends();
   const server = await stepServerAndPermissions(storageDefaults);
   const fleet = await stepFleet(server);
+  const mcp = await stepMcp();
 
-  const answers = { app, codex, claude, acp, native, audio, frontends, server, fleet };
+  const answers = { app, codex, claude, acp, native, audio, frontends, server, fleet, mcp };
   if (!writeConfig(answers)) return;
   await installFrontends(frontends, app.appName, pythonInfo);
   summary(answers);
@@ -1125,6 +1163,7 @@ export {
   writeConfig,
   stepExistingConfig,
   stepFleet,
+  stepMcp,
   suggestHostId,
   backendImportCheckArgs,
   invokeCredentialStore,

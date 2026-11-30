@@ -262,6 +262,25 @@
       </div>
     </section>
 
+    <!-- 6b. MCP servers -->
+    <section class="step" data-step="mcp" data-title="MCP servers" hidden>
+      <h2>MCP servers (optional)</h2>
+      <p class="lead">Extra tools for Native threads from Model Context Protocol servers, for example draw.io diagrams. A server is a command line this machine runs (<code>npx -y @drawio/mcp</code>; npx needs Node.js) or the http address of a running server. Calls ask for approval like shell commands. Environment, headers, approval and tool lists are in Settings → MCP in the app.</p>
+      <label class="inline"><input type="checkbox" id="mcp-enabled"> Let Native threads use MCP servers</label>
+      <table class="rows">
+        <thead><tr><th>Name</th><th>Command line or http address</th><th>On</th><th></th></tr></thead>
+        <tbody id="mcp-servers"></tbody>
+      </table>
+      <div class="row">
+        <button type="button" id="add-mcp">Add server</button>
+        <button type="button" id="add-drawio">Add draw.io</button>
+        <button type="button" id="check-node" class="link">Check for Node.js</button>
+        <button type="button" class="link" data-link="https://nodejs.org/en/download">Install Node.js</button>
+      </div>
+      <p id="mcp-note" class="note" hidden>Settings → MCP was saved on this machine, so the app uses those servers until "Use config default" there. What you set here becomes that default.</p>
+      <p id="mcp-status" class="status"></p>
+    </section>
+
     <!-- 7. Terminal UI -->
     <section class="step" data-step="tui" data-title="Terminal UI" hidden>
       <h2>Terminal UI (optional)</h2>

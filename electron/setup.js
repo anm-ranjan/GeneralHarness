@@ -321,6 +321,8 @@ function createSetup({ bundledRoot, pointerFile, defaultInstallRoot, buildId, ap
       ok: true,
       root,
       configExists: fs.existsSync(config),
+      // Settings > MCP saved on this machine replaces the YAML's mcp section.
+      mcpSettingsSaved: fs.existsSync(path.join(answers.server.dataDir, "mcp_settings.json")),
       answers,
       credentials: {
         native: Boolean(credentials.MYHARNESS_API_KEY),
@@ -437,6 +439,13 @@ function createSetup({ bundledRoot, pointerFile, defaultInstallRoot, buildId, ap
     return result.code === 0
       ? { ok: true }
       : { ok: false, error: `The sign-in did not finish. Run "${spec.binary} ${spec.loginArgs.join(" ")}" in a terminal instead.` };
+  });
+
+  // npx starts stdio MCP servers such as draw.io (npx -y @drawio/mcp).
+  handle("setup:check-node", async () => {
+    const node = await toolVersion("node");
+    const npx = node ? await toolVersion("npx", { shellOnWindows: true }) : "";
+    return { ok: Boolean(node && npx), node, npx };
   });
 
   handle("setup:check-cargo", async () => {

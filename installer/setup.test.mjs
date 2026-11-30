@@ -22,6 +22,7 @@ import {
   writeConfig,
   stepExistingConfig,
   stepFleet,
+  stepMcp,
   suggestHostId,
   backendImportCheckArgs,
   invokeCredentialStore,
@@ -656,4 +657,26 @@ test('Antigravity stays off unless the user wants it and accepts the terms notic
   assert.deepEqual(await stepAntigravity(), { enabled: false });
   prompts.inject([true, false]);
   assert.deepEqual(await stepAntigravity(), { enabled: false });
+});
+
+test('declining MCP leaves it off and the template servers as they are', async () => {
+  prompts.inject([false]);
+  assert.deepEqual(await stepMcp(() => true), { enabled: false });
+});
+
+test('stepMcp offers draw.io first and asks for further servers', async () => {
+  prompts.inject([
+    true,                           // use MCP
+    true,                           // add draw.io
+    true,                           // add another
+    'bad name', 'drawio', 'remote', // refused twice, then a free name
+    'npx "open', 'http://127.0.0.1:3001/mcp', // unclosed quote refused, then an address
+    false,                          // no more
+  ]);
+  const mcp = await stepMcp(() => false);
+  assert.equal(mcp.enabled, true);
+  assert.deepEqual(mcp.servers.map((server) => [server.name, server.target]), [
+    ['drawio', 'npx -y @drawio/mcp'],
+    ['remote', 'http://127.0.0.1:3001/mcp'],
+  ]);
 });

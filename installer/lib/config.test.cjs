@@ -18,6 +18,10 @@ const {
   CLI_PROVIDERS,
   ANTIGRAVITY_NOTICE,
   antigravityInstallCommand,
+  DRAWIO_MCP,
+  splitCommandLine,
+  mcpServerRows,
+  mcpServersProblem,
 } = require("./config.cjs");
 
 const TEMPLATE = fs.readFileSync(path.join(__dirname, "..", "..", "backend", "agent", "agent_config.example.yaml"), "utf8");
@@ -142,4 +146,89 @@ test("Antigravity installs with Homebrew on macOS, Google's script on Linux, by 
 test("the Antigravity notice points to Google's terms and disclaims responsibility for blocked accounts", () => {
   assert.match(ANTIGRAVITY_NOTICE, /terms of service/);
   assert.match(ANTIGRAVITY_NOTICE, /MyHarness accepts no responsibility if your Google account is restricted or blocked/);
+});
+
+
+// ── MCP servers ──────────────────────────────────────────────────────────
+
+/** mcp.servers items as objects, read back from the written YAML. */
+function mcpServers(text) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => /^  servers:/.test(line) && lines.slice(0, lines.indexOf(line)).some((l) => l === "mcp:"));
+  if (/\[\]$/.test(lines[start])) return [];
+  const items = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.startsWith("    #")) continue;
+    if (!line.startsWith("    - ")) break;
+    items.push(JSON.parse(line.slice(6)));
+  }
+  return items;
+}
+
+test("the example's mcp section is read as off, with the draw.io server listed", () => {
+  const answers = answersFromConfig({ mcp: { enabled: false, servers: [
+    { name: "drawio", command: "npx", args: ["-y", "@drawio/mcp"], env: { DRAWIO_BROWSER: "off" }, approval: "ask" },
+    { name: "remote", url: "http://127.0.0.1:3001/mcp", enabled: false },
+  ] } });
+  assert.equal(answers.mcp.enabled, false);
+  assert.deepEqual(answers.mcp.servers, [
+    { name: "drawio", target: "npx -y @drawio/mcp", enabled: true, extra: { env: { DRAWIO_BROWSER: "off" }, approval: "ask" } },
+    { name: "remote", target: "http://127.0.0.1:3001/mcp", enabled: false, extra: {} },
+  ]);
+  assert.deepEqual(answersFromConfig({}).mcp, { enabled: false, servers: [] });
+  // A name -> spec mapping, as hand-written YAML may use.
+  assert.deepEqual(mcpServerRows({ x: { command: "run me" } })[0].target, '"run me"');
+});
+
+test("mcp servers are written as JSON flow items, keeping hand-written fields", () => {
+  const answers = { ...answersFromConfig({}), frontends: { desktop: true } };
+  answers.mcp = { enabled: true, servers: [
+    { name: "drawio", target: "npx -y @drawio/mcp", enabled: true, extra: { approval: "never", timeout: 60 } },
+    { ...DRAWIO_MCP, name: "draw2", extra: { env: { X: "1" } } },
+    { name: "remote", target: "http://h:3001/mcp", enabled: false, extra: { headers: { Authorization: "Bearer t" } } },
+    { name: "spaced", target: '"C:\\Program Files\\srv.exe" --flag', enabled: true },
+    { name: "", target: "" },
+  ] };
+  const text = buildConfig(answers, TEMPLATE);
+  assert.equal(readScalarValue(text, ["mcp", "enabled"]), "true");
+  assert.deepEqual(mcpServers(text), [
+    { name: "drawio", command: "npx", args: ["-y", "@drawio/mcp"], approval: "never", timeout: 60, env: { DRAWIO_BROWSER: "off" } },
+    { name: "draw2", command: "npx", args: ["-y", "@drawio/mcp"], env: { X: "1" } },
+    { name: "remote", url: "http://h:3001/mcp", enabled: false, headers: { Authorization: "Bearer t" } },
+    { name: "spaced", command: "C:\\Program Files\\srv.exe", args: ["--flag"] },
+  ]);
+  // Read back and written again, it stays the same.
+  const reread = { ...answers, mcp: { enabled: true, servers: mcpServerRows(mcpServers(text)) } };
+  assert.equal(buildConfig(reread, text), text);
+  answers.mcp = { enabled: false, servers: [] };
+  assert.match(buildConfig(answers, text), /mcp:\n  enabled: false\n  servers: \[\]\n/);
+});
+
+test("mcp answers without a server list keep the template's servers; none leave the section alone", () => {
+  const answers = { ...answersFromConfig({}), frontends: { desktop: true } };
+  delete answers.mcp;
+  assert.equal(buildConfig(answers, TEMPLATE).includes("@drawio/mcp"), true);
+  answers.mcp = { enabled: true };
+  const text = buildConfig(answers, TEMPLATE);
+  assert.equal(readScalarValue(text, ["mcp", "enabled"]), "true");
+  assert.equal(mcpServers(text)[0].name, "drawio");
+});
+
+test("the mcp section is added to configs written before it existed", () => {
+  const missing = [];
+  const answers = { ...answersFromConfig({}), frontends: { desktop: true }, mcp: { enabled: true, servers: [DRAWIO_MCP] } };
+  const text = buildConfig(answers, "api:\n  base_url: https://gateway.example/v1\n", { onMissing: (k) => missing.push(k.join(".")) });
+  assert.ok(!missing.some((key) => key.startsWith("mcp")));
+  assert.deepEqual(mcpServers(text), [{ name: "drawio", command: "npx", args: ["-y", "@drawio/mcp"], env: { DRAWIO_BROWSER: "off" } }]);
+});
+
+test("bad mcp rows are refused with the server to fix", () => {
+  assert.match(mcpServersProblem([{ name: "a b", target: "x" }]), /letters, digits/);
+  assert.match(mcpServersProblem([{ name: "a", target: "x" }, { name: "a", target: "y" }]), /twice/);
+  assert.match(mcpServersProblem([{ name: "a", target: "" }]), /command line or an http address/);
+  assert.match(mcpServersProblem([{ name: "a", target: 'npx "open' }]), /quote/);
+  assert.equal(mcpServersProblem([DRAWIO_MCP, { name: "", target: "" }]), "");
+  assert.deepEqual(splitCommandLine("npx -y '' x"), ["npx", "-y", "", "x"]);
+  const answers = { ...answersFromConfig({}), frontends: { desktop: true }, mcp: { enabled: true, servers: [{ name: "a b", target: "x" }] } };
+  assert.throws(() => buildConfig(answers, TEMPLATE), /letters, digits/);
 });

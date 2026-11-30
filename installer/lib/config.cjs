@@ -218,6 +218,23 @@ class ConfigEditor {
     return this.replace(keyPath, [`${pad}${key}:`, ...body]);
   }
 
+  /**
+   * Write a list of mappings as one JSON flow mapping per item, e.g. mcp.servers:
+   *
+   *   servers:
+   *     - {"name": "drawio", "command": "npx", "args": ["-y", "@drawio/mcp"]}
+   *
+   * JSON is valid YAML and keeps nested values (args, env) on one line.
+   */
+  setFlowList(keyPath, entries) {
+    const found = this.locate(keyPath);
+    if (!found) return false;
+    const pad = " ".repeat(found.indent);
+    const key = keyPath[keyPath.length - 1];
+    if (!entries.length) return this.replace(keyPath, [`${pad}${key}: []`]);
+    return this.replace(keyPath, [`${pad}${key}:`, ...entries.map((entry) => `${pad}  - ${JSON.stringify(entry)}`)]);
+  }
+
   setBlockText(keyPath, text) {
     const found = this.locate(keyPath);
     if (!found) return false;
@@ -258,6 +275,109 @@ const REASONING_REPLAY_SECTION = [
   "  # Exact model IDs, or prefixes ending in *, that override mode.",
   "  models: {}",
 ];
+
+// ── MCP servers (mcp: section, Native only) ─────────────────────────────
+// Setup edits each server's name, command line (or http address) and on/off;
+// every other field of a server it already knows (env, headers, approval,
+// tools, timeout, cwd) is kept as it was. Settings > MCP in the app has the rest.
+const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const DRAWIO_PACKAGE = "@drawio/mcp";
+const DRAWIO_MCP = { name: "drawio", target: "npx -y @drawio/mcp", enabled: true };
+// Added to configs written before the mcp section existed.
+const MCP_SECTION = [
+  "# MCP (Model Context Protocol) servers whose tools the Native agent may use,",
+  "# named mcp__<server>__<tool>. See agent_config.example.yaml for the fields;",
+  "# Settings > MCP edits a per-machine copy that then replaces this section.",
+  "mcp:",
+  "  enabled: false",
+  "  servers: []",
+];
+const MCP_OWN_FIELDS = ["name", "command", "args", "url", "enabled"];
+
+/** Words of a command line; "double" or 'single' quotes keep spaces. null for an unclosed quote. */
+function splitCommandLine(text) {
+  const words = [];
+  let current = "";
+  let quote = "";
+  let started = false;
+  for (const ch of String(text || "")) {
+    if (quote) {
+      if (ch === quote) quote = "";
+      else current += ch;
+    } else if (ch === "\"" || ch === "'") {
+      quote = ch;
+      started = true;
+    } else if (/\s/.test(ch)) {
+      if (started || current) words.push(current);
+      current = "";
+      started = false;
+    } else {
+      current += ch;
+      started = true;
+    }
+  }
+  if (quote) return null;
+  if (started || current) words.push(current);
+  return words;
+}
+
+function joinCommandLine(words) {
+  return (words || []).map((w) => (w === "" || /[\s"']/.test(w) ? `"${w.replace(/"/g, "'")}"` : w)).join(" ");
+}
+
+/** Rows {name, target, enabled, extra} of a parsed mcp.servers (a list, or a name -> spec mapping). */
+function mcpServerRows(raw) {
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === "object" ? Object.entries(raw).map(([name, spec]) => ({ ...(spec || {}), name })) : [];
+  return list
+    .filter((server) => server && typeof server === "object" && server.name)
+    .map((server) => {
+      const extra = Object.fromEntries(Object.entries(server).filter(([key]) => !MCP_OWN_FIELDS.includes(key)));
+      const args = Array.isArray(server.args) ? server.args.map(String) : [];
+      const target = server.url ? String(server.url) : joinCommandLine([String(server.command || ""), ...args]);
+      return { name: String(server.name), target: target.trim(), enabled: server.enabled !== false, extra };
+    });
+}
+
+/** The reason a list of MCP rows cannot be written, or "". */
+function mcpServersProblem(rows) {
+  try {
+    mcpServerEntries(rows);
+    return "";
+  } catch (error) {
+    return error.message;
+  }
+}
+
+/** mcp.servers entries for the rows; throws an Error naming the server to fix. */
+function mcpServerEntries(rows) {
+  const entries = [];
+  const seen = new Set();
+  for (const row of rows || []) {
+    const name = String(row.name || "").trim();
+    const target = String(row.target || "").trim();
+    if (!name && !target) continue;
+    if (!MCP_NAME_RE.test(name)) throw new Error(`MCP server "${name}": use 1-32 letters, digits, - or _ (no spaces).`);
+    if (seen.has(name)) throw new Error(`MCP server "${name}" is listed twice.`);
+    seen.add(name);
+    if (!target) throw new Error(`MCP server "${name}": enter a command line or an http address.`);
+    const extra = Object.fromEntries(Object.entries(row.extra || {}).filter(([key]) => !MCP_OWN_FIELDS.includes(key)));
+    let entry;
+    if (/^https?:\/\//i.test(target)) {
+      entry = { name, url: target };
+    } else {
+      const words = splitCommandLine(target);
+      if (!words) throw new Error(`MCP server "${name}": a quote in the command line is not closed.`);
+      entry = { name, command: words[0], args: words.slice(1) };
+      // Return the diagram link instead of opening a browser on the backend machine.
+      if (words.includes(DRAWIO_PACKAGE) && extra.env === undefined) extra.env = { DRAWIO_BROWSER: "off" };
+    }
+    if (row.enabled === false) entry.enabled = false;
+    entries.push({ ...entry, ...extra });
+  }
+  return entries;
+}
 
 /** Same reading as utils.replay_mode_value: YAML's bare off is false. */
 function replayMode(value) {
@@ -344,6 +464,14 @@ function buildConfig(answers, templateText, { onMissing } = {}) {
   editor.set(["fleet", "poll_seconds"], fleet.pollSeconds ?? 10);
   editor.setMappingList(["fleet", "hosts"], fleet.hosts || [], ["id", "label", "url"]);
 
+  // Only when setup asked: older answers leave a hand-edited mcp section alone.
+  // Without a server list (terminal wizard, declined) the listed servers stay.
+  if (answers.mcp) {
+    editor.ensureSection("mcp", MCP_SECTION);
+    editor.set(["mcp", "enabled"], Boolean(answers.mcp.enabled));
+    if (Array.isArray(answers.mcp.servers)) editor.setFlowList(["mcp", "servers"], mcpServerEntries(answers.mcp.servers));
+  }
+
   editor.set(["desktop", "enabled"], answers.frontends.desktop);
   editor.set(["desktop", "backend_url"], `http://${answers.server.host === "0.0.0.0" ? "127.0.0.1" : answers.server.host}:${answers.server.port}`);
 
@@ -427,6 +555,10 @@ function answersFromConfig(config) {
       logDir: str(get("logging", "log_dir")),
       logLevel: str(get("logging", "level"), "info") || "info",
       logRetentionDays: num(get("logging", "retention_days"), 30),
+    },
+    mcp: {
+      enabled: bool(get("mcp", "enabled"), false),
+      servers: mcpServerRows(get("mcp", "servers")),
     },
     fleet: {
       enabled: bool(get("fleet", "enabled"), false),
@@ -612,6 +744,13 @@ module.exports = {
   readStorageDefaults,
   fleetTunnelScript,
   suggestHostId,
+  DRAWIO_MCP,
+  MCP_NAME_RE,
+  splitCommandLine,
+  joinCommandLine,
+  mcpServerRows,
+  mcpServerEntries,
+  mcpServersProblem,
   REQUIRED_BACKEND_MODULES,
   backendImportCheckArgs,
   supportedPythonVersion,
