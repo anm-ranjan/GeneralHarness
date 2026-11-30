@@ -42,6 +42,7 @@ import prompt_cache
 import request_capture
 import history_tokens
 import image_budget
+import mcp_tools
 from history_evidence import HistoryEvidence
 from tool_defs import (
     COLLABORATION_TOOLS,
@@ -159,8 +160,11 @@ def select_tools(messages: list) -> list:
     shell and the model reported it could not run anything. A list that
     changes between turns also defeats prompt caching. Read-only agents and
     /aside narrow it through tool_policy instead.
+
+    Tools of connected MCP servers (Settings > MCP / agent_config.yaml mcp:)
+    follow; the list changes only when a server connects or is reconfigured.
     """
-    return TOOLS
+    return TOOLS + mcp_tools.manager.tool_schemas()
 
 
 def choose_model_for_tools(tools: list = None, model: str = None) -> str:
@@ -1632,6 +1636,10 @@ def approval_required(tool_name: str, ui=None) -> bool:
     mode = _run_setting(ui, "approval_mode", utils.APPROVAL_MODE)
     if mode in ("never", "auto_approve", "off", "false", "0"):
         return False
+    if mcp_tools.is_mcp_tool(tool_name):
+        # An MCP server is an outside program, like a shell command: it is asked
+        # about in always_ask and shell_only unless its server says approval: never.
+        return mcp_tools.manager.approval(tool_name) != "never"
     if mode in ("shell_only", "ask_shell_only"):
         return tool_name in {"shell_run", "run_agent_script"}
     return tool_name in {"file_write", "file_replace", "apply_patch", "shell_run", "run_agent_script"}
@@ -1831,6 +1839,38 @@ def _run_agent_script(arguments: dict, ui) -> str:
     return utils.truncate_output(run_agent_script(profile, values, dry, **context))
 
 
+def _execute_mcp_tool(name: str, arguments: dict, ui) -> str:
+    """Run a tool of a connected MCP server, under the same path rules as built-in tools.
+
+    Local paths in the arguments (e.g. draw.io's set_page `path`) are checked
+    like a shell command's: protected settings files and the app's own code are
+    refused outright, and paths outside allowed_paths (and this turn's allowed
+    folders) ask in every approval mode.
+    """
+    if not isinstance(arguments, dict):
+        return "ERROR: MCP tool arguments must be a JSON object."
+    paths = mcp_tools.argument_paths(arguments)
+    protected = [p for p in paths if utils.is_protected_path(_absolute_for(p, ""))]
+    if protected:
+        return utils.protected_denied(", ".join(protected))
+    turn_allowed = _turn_allowed(ui)
+    outside = []
+    for path in paths:
+        resolved = _absolute_for(path, "")
+        if utils.is_path_allowed(resolved) or _covered_by(resolved, turn_allowed, ""):
+            continue
+        if resolved not in outside:
+            outside.append(resolved)
+    turn_note = ""
+    if outside:
+        error, turn_note = _ask_for_outside_paths(name, arguments, ui, outside, "")
+        if error:
+            return error
+    elif not request_approval(name, arguments, ui=ui):
+        return "ERROR: Tool call denied by user."
+    return utils.truncate_output(mcp_tools.manager.call(name, arguments)) + turn_note
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -1852,6 +1892,8 @@ def execute_tool(
         return "ERROR: This agent is not allowed to read that skill."
     if name == "run_agent_script":
         return _run_agent_script(arguments, ui)
+    if mcp_tools.is_mcp_tool(name):
+        return _execute_mcp_tool(name, arguments, ui)
     err = utils._check_required_args(name, arguments)
     if err:
         return err
@@ -2215,6 +2257,9 @@ def _tool_status_line(func_name: str, func_args: dict) -> str:
         return "Skills: list installed skills"
     if func_name == "skill_read":
         return f"Skill: {func_args.get('name', '')}"
+    if mcp_tools.is_mcp_tool(func_name):
+        server, tool = mcp_tools.split_tool_name(func_name)
+        return f"MCP {server}: {tool}"
     return func_name
 
 
@@ -2426,7 +2471,8 @@ def run_agent(
 
         active_tools = select_tools(messages) if tools_enabled else []
         if tool_policy == "read_only":
-            active_tools = READ_ONLY_TOOLS
+            # Of MCP tools, read-only agents get only those a server marks readOnlyHint.
+            active_tools = READ_ONLY_TOOLS + (mcp_tools.manager.tool_schemas(read_only=True) if tools_enabled else [])
         if agent_path != "/root":
             # Subagents report problems to their parent; only the root talks to the user.
             active_tools = [tool for tool in active_tools if tool.get("function", {}).get("name") != "ask_user"]
@@ -2694,7 +2740,7 @@ def run_agent(
 
                 if tool_policy == "read_only" and func_name not in _READ_ONLY_TOOL_NAMES and not (
                     orchestrator is not None and func_name in COLLABORATION_TOOL_NAMES
-                ):
+                ) and not (mcp_tools.is_mcp_tool(func_name) and mcp_tools.manager.is_read_only(func_name)):
                     # The policy only narrows the tools offered; a call to any
                     # other tool must still be refused, or under auto_approve
                     # a read-only agent could write files or run commands.
@@ -3113,6 +3159,12 @@ def main():
         from remote_cli import run_remote_cli
 
         sys.exit(run_remote_cli(cli_args))
+
+    # The in-process CLI/TUI use agent_config.yaml's mcp: section; Settings >
+    # MCP (data/mcp_settings.json) applies to the web backend.
+    mcp_error = mcp_tools.start_from_config(utils.CONFIG, os.path.join(utils.LOG_DIR, "mcp"))
+    if mcp_error:
+        print(f"MCP: {mcp_error}")
 
     if cli_args.tui:
         try:

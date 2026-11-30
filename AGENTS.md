@@ -195,7 +195,8 @@ if the user should be asked about it.
   sessions use their own sandboxes.
 - **Protected settings files** (`utils.is_protected_path`): native agent tools
   never read, search, list or change `agent_config.yaml` (any copy), `.env`
-  files in the application folder, the credential store directory, or
+  files in the application folder, `data/native_settings.json` and
+  `data/mcp_settings.json`, the credential store directory, or
   anything under `permissions.protected_paths`, even inside `allowed_paths`
   and in every approval mode. Walks and rg output drop them, `gather_context`
   skips them, and a `shell_run` naming one (`shell_protected_paths`) is refused
@@ -306,6 +307,31 @@ if the user should be asked about it.
   /api/native/server/launch`, `POST /api/native/server/stop`.
   `data/native_settings.json` is a protected path (`utils.is_protected_path`),
   so agent tools cannot change the saved launch script.
+- **MCP servers (native only)** (`backend/agent/mcp_tools.py`,
+  `backend/mcp_settings.py`, `Modals/McpSettings.jsx` + `frontend/src/mcpSettings.js`,
+  Settings > MCP; `mcp` package): stdio (`command`/`args`/`env`/`cwd`) or
+  Streamable HTTP (`url`/`headers`) MCP servers whose tools Native gets as
+  `mcp__<server>__<tool>` (read-only subagents and `/aside` only tools marked
+  `readOnlyHint`; a routine agent's `tool_allowlist` names them in full).
+  `agent_config.yaml` `mcp:` (`enabled`, `servers`) is the default; Settings
+  saves `data/mcp_settings.json` (protected, mode 600; secret-looking env/header
+  values come back as `********`, which keeps them), which replaces it on that
+  host and applies at once: `McpManager` keeps servers connected on a private
+  asyncio loop thread, tools appear once connected, stderr goes to
+  `logs/mcp/<name>.log`. The plain CLI/TUI start from the YAML only. Calls ask
+  like `shell_run` (in `always_ask` and `shell_only`) unless the server has
+  `approval: never` or the mode is `auto_approve`; local paths in the arguments
+  (`mcp_tools.argument_paths`) are refused when protected and always ask when
+  outside `allowed_paths` (shared `_ask_for_outside_paths`). Only the user may
+  change MCP settings: `thread_guard` refuses agent processes (they would start
+  programs outside any sandbox). This is the Native MCP *client*; the ask-user
+  MCP servers MyHarness gives ACP agents (`acp_ask_mcp.py`) and Claude
+  (`claude_agent_provider`) are separate, and Codex, Claude and Antigravity use
+  their own MCP configuration. Setup asks too (terminal `stepMcp`, desktop step
+  "MCP servers"): `buildConfig` writes `mcp.enabled` and `mcp.servers` as JSON
+  flow items (`mcpServerEntries`; name, command line or URL, on/off), keeping
+  the other fields of servers the config already had and adding the section to
+  older configs; a draw.io command gets `DRAWIO_BROWSER=off`.
 - **Context accounting** (`backend/agent/history_tokens.py`): native context
   usage is the gateway's own `prompt_tokens` from the latest response (a private
   `_usage_anchor` on the last sent message) plus a local estimate of what
@@ -466,7 +492,7 @@ if the user should be asked about it.
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/api/health` | Status, models, app name/splash, provider availability, audio config, `config_warnings` |
+| GET | `/api/health` | Status, models, app name/splash, provider availability, `mcp_enabled`, audio config, `config_warnings` |
 | GET | `/api/commands` | Slash command reference (`backend/slash_commands.py`), shown in the Workspace Commands tab |
 | POST | `/api/shutdown` | Stop the server |
 | GET | `/api/codex/status` | Codex app-server availability |
@@ -478,6 +504,8 @@ if the user should be asked about it.
 | GET | `/api/sessions` | Projects (with their labels as `tasks`) and threads |
 | GET | `/api/search` | Cross-session transcript/tool/file search (`session_id` limits it to one thread) |
 | GET/PUT | `/api/scratchpad` | Global scratch note (Workspace > Notes) |
+| GET/PUT/DELETE | `/api/mcp/settings` | MCP servers for Native (Settings > MCP): read with status, save and apply, back to `agent_config.yaml`; changes refused to agent processes |
+| POST | `/api/mcp/servers/{name}/restart` | Restart one running MCP server |
 | GET/PUT | `/api/projects/{id}/instructions` | Project instructions |
 | POST | `/api/projects/{id}/instructions/append` | Append a section (returns `previous_text` for undo) |
 | GET/POST | `/api/projects/{id}/memory` | List (pinned first, newest first) or add a memory note (`describe: true` asks the summary model for the description) |

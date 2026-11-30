@@ -39,6 +39,8 @@ from session_store import SessionStore
 from web_session import SessionManager
 
 import utils
+import mcp_settings
+import mcp_tools
 import native_settings
 import audio_transcription
 from web_desktop import (
@@ -234,7 +236,10 @@ async def _lifespan(app: FastAPI):
     # The native context window comes from OpenRouter when it can; the lookup
     # may need the network, so it runs beside startup rather than in it.
     native_settings.resolve_context_window_in_background()
+    # MCP servers for Native tools start in the background (Settings > MCP).
+    mcp_settings.apply_saved()
     yield
+    mcp_tools.manager.shutdown()
     fleet_bridge.tunnels.stop()
     shutdown_codex_runtime()
     shutdown_acp_runtime()

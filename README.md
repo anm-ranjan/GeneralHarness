@@ -473,6 +473,19 @@ Then set `codex_app_server.enabled: true` and/or `claude_agent.enabled: true`.
 Both are probed at runtime, so an enabled-but-missing CLI degrades to a clear
 error rather than a crash.
 
+### MCP servers (Native)
+
+Native threads can use the tools of MCP (Model Context Protocol) servers, named
+`mcp__<server>__<tool>`. A server is a program this host starts over stdio (for
+example draw.io: `npx -y @drawio/mcp`, which needs Node.js) or a Streamable HTTP
+address. Set them up under Settings → MCP (saved per host in
+`data/mcp_settings.json`, applied at once) or in the `mcp:` section of
+`agent_config.yaml` (off by default). The setup wizard and the desktop setup window
+can add them too ("Add draw.io"). Calls ask for approval like shell commands
+unless the server is set to *Never ask* or the thread is in `auto_approve`; local
+paths in their arguments follow `permissions.allowed_paths`. Codex, Claude and
+Antigravity threads use their own MCP setup.
+
 ### Speech to text
 
 ```yaml

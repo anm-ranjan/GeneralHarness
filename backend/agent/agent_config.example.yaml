@@ -261,6 +261,27 @@ audio:
     timeout_seconds: 1800
     max_upload_mb: 500
 
+# MCP (Model Context Protocol) servers whose tools the Native agent may use,
+# named mcp__<server>__<tool>. Settings > MCP edits a copy of this section on
+# each machine (data/mcp_settings.json), which then replaces it there; the
+# plain CLI/TUI read this section only.
+# A server is a program run over stdio (command/args/env/cwd) or a Streamable
+# HTTP url (with optional headers). Tool calls ask for approval like shell
+# commands (approval: ask) unless the server says approval: never or the
+# approval mode is auto_approve; local paths in their arguments follow
+# permissions.allowed_paths and protected paths. Read-only subagents and
+# /aside get only tools a server marks readOnlyHint. tools: lists the tool
+# names to offer (empty = all); timeout is seconds per call. stdio servers
+# started with npx need Node.js on this machine. Codex, Claude and Antigravity
+# sessions use their own MCP configuration.
+mcp:
+  enabled: false
+  servers:
+    # draw.io diagrams: returns an app.diagrams.net link (DRAWIO_BROWSER "off"
+    # keeps it from opening a browser on the backend machine).
+    - {"name": "drawio", "command": "npx", "args": ["-y", "@drawio/mcp"], "env": {"DRAWIO_BROWSER": "off"}, "approval": "ask"}
+    # - {"name": "remote", "url": "http://127.0.0.1:3001/mcp", "headers": {"Authorization": "Bearer ..."}}
+
 codex_app_server:
   enabled: false
   binary: codex

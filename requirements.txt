@@ -12,6 +12,7 @@ PyMuPDF>=1.23.0
 tiktoken>=0.7.0
 rich>=13.7.0
 prompt_toolkit>=3.0.0
+mcp>=1.9                   # MCP servers as Native agent tools (agent_config.yaml mcp:)
 
 # TUI (optional, needed for --tui)
 textual>=0.79

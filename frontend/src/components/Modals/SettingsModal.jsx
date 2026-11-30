@@ -5,6 +5,7 @@ import CredentialSettings from './CredentialSettings'
 import AppSettings from './AppSettings'
 import UsageSettings from './UsageSettings'
 import NativeSettings from './NativeSettings'
+import McpSettings from './McpSettings'
 import AntigravitySettings from './AntigravitySettings'
 import {
   DEFAULT_SPEC, FONT_PRESETS, GLASS_PRESETS, PALETTES, RADIUS_PRESETS,
@@ -183,6 +184,7 @@ export default function SettingsModal() {
               ['credentials', 'Credentials'],
               ['usage', 'Usage'],
               ['native', 'Native Settings'],
+              ['mcp', 'MCP'],
               ...(antigravity ? [['antigravity', 'Antigravity']] : []),
               ['app', 'App'],
             ].map(([id, label]) => (
@@ -203,6 +205,7 @@ export default function SettingsModal() {
               credentials: 'Host-local encrypted values',
               usage: 'Cost, tokens and plan limits on this host',
               native: 'Model, provider and agent loop for Native',
+              mcp: 'MCP servers for Native on this host',
               antigravity: 'Global rule and skills in ~/.gemini/config',
               app: 'Connection and quit',
             }[section]}
@@ -219,6 +222,7 @@ export default function SettingsModal() {
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
           {section === 'credentials' ? <CredentialSettings /> : section === 'app' ? <AppSettings />
             : section === 'usage' ? <UsageSettings /> : section === 'native' ? <NativeSettings />
+            : section === 'mcp' ? <McpSettings />
             : section === 'antigravity' ? <AntigravitySettings /> : <>
           {/* ── Theme grid ── */}
           <div className="flex items-center gap-2">

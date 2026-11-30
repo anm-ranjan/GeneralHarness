@@ -78,6 +78,12 @@ class ConfigFilesTests(unittest.TestCase):
             path for path in leaf_paths(example)
             if path[0] == "acp" and f'.get("{path[-1]}"' in acp_source
         }
+        # The mcp block is parsed as one mapping by mcp_tools.config_from_yaml.
+        mcp_source = (AGENT / "mcp_tools.py").read_text(encoding="utf-8")
+        read_elsewhere |= {
+            path for path in leaf_paths(example)
+            if path[0] == "mcp" and f'.get("{path[-1]}"' in mcp_source
+        }
         read = config_read_paths(UTILS_SOURCE) | read_elsewhere
         unread = [path for path in leaf_paths(example) if path not in read]
         self.assertEqual(unread, [], f"keys in the example config that nothing reads: {unread}")
@@ -118,6 +124,7 @@ class ConfigFilesTests(unittest.TestCase):
     def test_example_ships_safe_defaults(self):
         example = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
         self.assertEqual(example["permissions"]["approval_mode"], "always_ask")
+        self.assertIs(example["mcp"]["enabled"], False)
         self.assertEqual(example["permissions"]["allowed_paths"], [])
         self.assertEqual(example["server"]["host"], "127.0.0.1")
         self.assertFalse(example["ui"]["git_writes_enabled"])

@@ -22,6 +22,8 @@ import audio_transcription
 import fleet_bridge
 import web_helpers
 import credential_store
+import mcp_settings
+import mcp_tools
 import performance_log
 import slash_commands
 import utils
@@ -116,6 +118,7 @@ def health():
         "desktop_start_local_backend_fallback": utils.DESKTOP_START_LOCAL_BACKEND_FALLBACK,
         "electron_only": utils.DESKTOP_ELECTRON_ONLY,
         "git_writes_enabled": utils.GIT_WRITES_ENABLED,
+        "mcp_enabled": mcp_tools.manager.enabled,
         "audio": audio_transcription.public_config(audio_config),
         "config_warnings": utils.memory_config_warnings(),
     }
@@ -165,6 +168,36 @@ SCRATCHPAD_MAX_CHARS = 1_000_000
 
 class _ScratchpadUpdate(BaseModel):
     text: str = Field(default="", max_length=SCRATCHPAD_MAX_CHARS)
+
+
+# ── MCP servers (Settings > MCP) ────────────────────────────────────────────
+# Saving starts the servers' programs on this machine, like the LAN model
+# server launch; the backend listens on 127.0.0.1 unless configured otherwise.
+
+@router.get("/api/mcp/settings")
+def get_mcp_settings():
+    return mcp_settings.current()
+
+
+@router.put("/api/mcp/settings")
+def update_mcp_settings(values: dict):
+    try:
+        return mcp_settings.save(values)
+    except mcp_settings.SettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.delete("/api/mcp/settings")
+def reset_mcp_settings():
+    return mcp_settings.reset()
+
+
+@router.post("/api/mcp/servers/{name}/restart")
+def restart_mcp_server(name: str):
+    try:
+        return mcp_settings.restart(name)
+    except mcp_settings.SettingsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 @router.get("/api/scratchpad")

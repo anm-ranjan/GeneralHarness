@@ -5,6 +5,8 @@
 - No agent may create an ACP thread or put a prompt into one: ACP threads
   only run prompts the user typed.
 - No agent may answer approvals or questions; they are the user's to answer.
+- No agent may change or restart MCP servers (Settings > MCP): saving one
+  starts a program on this machine outside any agent sandbox.
 
 Everything else, including reading the tree and fleet-import, stays open.
 """
@@ -26,6 +28,7 @@ _PROMPT = re.compile(
     r"^/api/sessions/(?P<sid>[^/]+)/(message|stash|queue/reorder|queue/[^/]+/steer|queue/[^/]+|steering/[^/]+)/?$"
 )
 _ANSWER = re.compile(r"^/api/sessions/[^/]+/(approval|question)/?$")
+_MCP_SETTINGS = re.compile(r"^/api/mcp/(settings|servers/[^/]+/restart)/?$")
 
 ACP_REFUSAL = (
     "Antigravity threads cannot start, message or answer other threads. "
@@ -36,9 +39,15 @@ AGENT_TO_ACP_REFUSAL = (
     "the user typed. Use another provider, or ask the user."
 )
 ANSWER_REFUSAL = "Approvals and questions are the user's to answer; agents cannot answer them."
+MCP_SETTINGS_REFUSAL = (
+    "MCP servers start programs on this machine, so only the user can change them in Settings > MCP. "
+    "Tell the user what to set up."
+)
 
 
 def _guarded(method: str, path: str) -> str:
+    if method in {"POST", "PUT", "DELETE"} and _MCP_SETTINGS.match(path):
+        return "settings"
     if method not in {"POST", "PUT", "PATCH"}:
         return ""
     if method == "POST" and _CREATE.match(path):
@@ -72,6 +81,8 @@ def make_middleware(load_provider: Callable[[str], str | None]):
         origin = await _origin(request)
         if origin == request_origin.USER:
             return await call_next(request)
+        if kind == "settings":
+            return _refuse(MCP_SETTINGS_REFUSAL)
         if origin == request_origin.ACP:
             return _refuse(ACP_REFUSAL)
         # An agent other than Antigravity.

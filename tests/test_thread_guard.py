@@ -99,6 +99,33 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(c.post("/api/sessions/ses_cx/message", json={"text": "hi"}).status_code, 200)
         self.assertEqual(c.post("/api/sessions/ses_cx/approval", json={}).status_code, 403)
 
+    def test_only_the_user_changes_mcp_servers(self):
+        for origin, expected in ((request_origin.AGENT, 403), (request_origin.ACP, 403), (request_origin.USER, 200)):
+            c = self._client(origin)
+            app = c.app
+
+            @app.put("/api/mcp/settings")
+            async def save(body: dict):
+                return {"ok": True}
+
+            @app.delete("/api/mcp/settings")
+            async def reset():
+                return {"ok": True}
+
+            @app.post("/api/mcp/servers/{name}/restart")
+            async def restart(name: str):
+                return {"ok": True}
+
+            @app.get("/api/mcp/settings")
+            async def read():
+                return {"ok": True}
+
+            self.assertEqual(c.put("/api/mcp/settings", json={}).status_code, expected, origin)
+            self.assertEqual(c.delete("/api/mcp/settings").status_code, expected, origin)
+            self.assertEqual(c.post("/api/mcp/servers/drawio/restart").status_code, expected, origin)
+            # Reading the settings stays open.
+            self.assertEqual(c.get("/api/mcp/settings").status_code, 200, origin)
+
     def test_the_user_is_never_blocked(self):
         c = self._client(request_origin.USER, {"ses_acp": "acp:antigravity"})
         self.assertEqual(c.post("/api/sessions", json={"provider": "acp:antigravity"}).status_code, 200)
