@@ -129,6 +129,7 @@ def probe_account(cli_path: str | None = None, timeout: float = 45.0) -> dict[st
             setting_sources=[],
             allowed_tools=[],
             max_turns=1,
+            max_buffer_size=_MAX_BUFFER_SIZE,
         )
         async with ClaudeSDKClient(options=options) as client:
             return await client.get_server_info()
@@ -428,6 +429,74 @@ def _tool_activity(name: str, tool_input: Any) -> tuple[str, str] | None:
     if name == "WebSearch":
         return "WebSearch", f"Search the web: {data.get('query') or ''}".rstrip(": ")
     return name, name
+
+
+# The SDK refuses any single line from the CLI over 1 MiB by default, and a
+# tool result carrying a PDF, an image or a long file read passes that easily;
+# the run then dies with "JSON message exceeded maximum buffer size".
+_MAX_BUFFER_SIZE = 64 * 1024 * 1024
+
+# A background task's last word: either message can carry it, and the CLI
+# reports a killed task as "stopped" in one and "killed" in the other.
+_TASK_DONE = {"completed", "failed", "stopped", "killed"}
+# Once the last background task has ended after the result, the CLI answers its
+# notification in a new turn. If that turn has not begun in this long, stop.
+_FOLLOW_UP_GRACE_SECONDS = 120.0
+
+
+def _task_event(message: Any) -> tuple[str, str] | None:
+    """("started" | "done", task_id) for a background-task system message."""
+    subtype = _field(message, "subtype", "")
+    data = _field(message, "data", None)
+    data = data if isinstance(data, dict) else {}
+    task_id = str(data.get("task_id") or _field(message, "task_id", "") or "")
+    if not task_id:
+        return None
+    if subtype == "task_started":
+        return "started", task_id
+    if subtype == "task_notification" and data.get("status") in _TASK_DONE:
+        return "done", task_id
+    if subtype == "task_updated":
+        patch = data.get("patch")
+        if isinstance(patch, dict) and patch.get("status") in _TASK_DONE:
+            return "done", task_id
+    return None
+
+
+async def _messages_until_settled(client: Any, should_stop, on_waiting=None):
+    """Yield a run's messages until a result arrives with no background task left.
+
+    receive_response() ends at the first result, and leaving the client then
+    ends the CLI along with every command the agent started in the background,
+    so a check the agent promised to report on was killed unseen. While a task
+    runs this keeps reading: when it ends the CLI hands Claude its notification
+    in a new turn, and that turn's own result ends the run.
+    """
+    pending: set[str] = set()
+    waiting = False
+    stream = client.receive_messages().__aiter__()
+    while True:
+        try:
+            if waiting and not pending:
+                message = await asyncio.wait_for(stream.__anext__(), _FOLLOW_UP_GRACE_SECONDS)
+            else:
+                message = await stream.__anext__()
+        except (StopAsyncIteration, asyncio.TimeoutError):
+            return
+        event = _task_event(message)
+        if event is not None:
+            kind, task_id = event
+            if kind == "started":
+                pending.add(task_id)
+            else:
+                pending.discard(task_id)
+        yield message
+        if message.__class__.__name__ == "ResultMessage":
+            if not pending or should_stop():
+                return
+            if not waiting and on_waiting is not None:
+                on_waiting(len(pending))
+            waiting = True
 
 
 _PATH_KEYS = ("file_path", "path", "notebook_path")
@@ -828,6 +897,7 @@ class ClaudeAgentProvider:
             cli_path=self.cli_path,
             can_use_tool=read_only,
             setting_sources=[],
+            max_buffer_size=_MAX_BUFFER_SIZE,
             hooks=code_guard_hooks(claude_agent_sdk, str(workspace_path)),
         )
         texts: list[str] = []
@@ -971,6 +1041,7 @@ class ClaudeAgentProvider:
             setting_sources=[],
             hooks=code_guard_hooks(sdk, str(workspace_path)),
             include_partial_messages=streaming,
+            max_buffer_size=_MAX_BUFFER_SIZE,
             **ask_options,
         )
 
@@ -1020,7 +1091,18 @@ class ClaudeAgentProvider:
                         except Exception:
                             pass
                         await client.query(prompt)
-                        async for message in client.receive_response():
+
+                        def background_wait(count: int) -> None:
+                            ui.show_status(
+                                f"Waiting for {count} background task{'s' if count != 1 else ''} "
+                                "Claude started, so it can report the result."
+                            )
+
+                        async for message in _messages_until_settled(
+                            client,
+                            lambda: interrupt_requested or cancel_event.is_set(),
+                            background_wait,
+                        ):
                             clock.touch()
                             if isinstance(message, AssistantMessage):
                                 parent_tool_use_id = _field(message, "parent_tool_use_id", None)

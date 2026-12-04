@@ -182,6 +182,8 @@ def fake_sdk(captured):
                 yield extra
             yield ResultMessage()
 
+        receive_messages = receive_response
+
     for value in (
         AssistantMessage, ClaudeAgentOptions, ClaudeSDKClient, HookMatcher, PermissionResultAllow,
         PermissionResultDeny, ResultMessage, StreamEvent, SystemMessage, TextBlock,
@@ -297,6 +299,8 @@ class ClaudeAgentProviderTests(unittest.TestCase):
         # Every tool call passes the app-code guard, whatever the permission mode.
         self.assertEqual(len(options["hooks"]["PreToolUse"][0].hooks), 1)
         self.assertEqual(options["max_turns"], 7)
+        # A tool result over the SDK's 1 MiB default must not end the run.
+        self.assertGreater(options["max_buffer_size"], 1024 * 1024)
         self.assertEqual(options["permission_mode"], "default")
         self.assertIn("Prior completed work.", captured["prompt"])
         self.assertEqual(meta.claude_state["session_id"], "claude-result-session")
@@ -570,3 +574,82 @@ class IdleClockTests(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(0.1) as timeout:
                 clock.bind(timeout)
                 await asyncio.sleep(0.5)
+
+
+class BackgroundTaskWaitTests(unittest.IsolatedAsyncioTestCase):
+    class Msg:
+        def __init__(self, subtype="", data=None):
+            self.subtype = subtype
+            self.data = data or {}
+
+    class ResultMessage:
+        pass
+
+    class Client:
+        def __init__(self, messages):
+            self.messages = messages
+            self.read = 0
+
+        async def receive_messages(self):
+            for message in self.messages:
+                self.read += 1
+                if message == "hang":
+                    await asyncio.sleep(3600)
+                yield message
+
+    async def collect(self, client, stop=lambda: False):
+        waits = []
+        seen = [m async for m in provider_module._messages_until_settled(client, stop, waits.append)]
+        return seen, waits
+
+    async def test_a_run_without_background_tasks_ends_at_its_result(self):
+        result = self.ResultMessage()
+        client = self.Client([self.Msg("init"), result, "hang"])
+        seen, waits = await self.collect(client)
+        self.assertIs(seen[-1], result)
+        self.assertEqual(waits, [])
+
+    async def test_a_background_task_is_awaited_and_its_follow_up_turn_read(self):
+        first, second = self.ResultMessage(), self.ResultMessage()
+        reply = self.Msg("assistant")
+        client = self.Client([
+            self.Msg("task_started", {"task_id": "b1", "description": "poll"}),
+            first,
+            self.Msg("task_notification", {"task_id": "b1", "status": "completed"}),
+            reply,
+            second,
+            "hang",
+        ])
+        seen, waits = await self.collect(client)
+        self.assertIn(reply, seen)
+        self.assertIs(seen[-1], second)
+        self.assertEqual(waits, [1])
+
+    async def test_a_task_ended_by_task_updated_counts_as_done(self):
+        second = self.ResultMessage()
+        client = self.Client([
+            self.Msg("task_started", {"task_id": "b1"}),
+            self.ResultMessage(),
+            self.Msg("task_updated", {"task_id": "b1", "patch": {"status": "killed"}}),
+            second,
+            "hang",
+        ])
+        seen, _ = await self.collect(client)
+        self.assertIs(seen[-1], second)
+
+    async def test_a_cancelled_run_does_not_wait(self):
+        result = self.ResultMessage()
+        client = self.Client([self.Msg("task_started", {"task_id": "b1"}), result, "hang"])
+        seen, _ = await self.collect(client, stop=lambda: True)
+        self.assertIs(seen[-1], result)
+
+    async def test_no_follow_up_turn_ends_after_the_grace_period(self):
+        client = self.Client([
+            self.Msg("task_started", {"task_id": "b1"}),
+            self.ResultMessage(),
+            self.Msg("task_notification", {"task_id": "b1", "status": "stopped"}),
+            "hang",
+        ])
+        with patch.object(provider_module, "_FOLLOW_UP_GRACE_SECONDS", 0.05):
+            seen, _ = await self.collect(client)
+        self.assertEqual(seen[-1].subtype, "task_notification")
